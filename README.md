@@ -7,8 +7,8 @@
 **A lightweight, zero-dependency local token usage dashboard & Desktop PWA for Google Antigravity.**
 
 [![Node.js 22+](https://img.shields.io/badge/Node.js-22%2B-10a37f?style=flat-square&logo=node.js&logoColor=white)](https://nodejs.org/)
-[![Zero Dependencies](https://img.shields.io/badge/dependencies-0-18181b?style=flat-square)](package.json)
-[![License: MIT](https://img.shields.io/badge/License-MIT-18181b?style=flat-square)](LICENSE)
+[![Zero Dependencies](https://img.shields.io/badge/dependencies-0-3b82f6?style=flat-square)](package.json)
+[![License: MIT](https://img.shields.io/badge/License-MIT-8b5cf6?style=flat-square)](LICENSE)
 [![Local Only](https://img.shields.io/badge/privacy-100%25%20local-10a37f?style=flat-square)](#privacy--architecture)
 
 <br />
