@@ -58,7 +58,7 @@ Payload reads your local Antigravity session transcripts (`~/.gemini/antigravity
 
 ### Windows (One-Click Installer)
 
-1. Download the [latest ZIP](../../archive/refs/heads/main.zip) (or `git clone https://github.com/salahrgb1977/payload.git`) and extract it anywhere permanent (e.g. `Documents\Payload`).
+1. Download the [latest ZIP](../../archive/refs/heads/main.zip) (or `git clone https://github.com/srgb197/payload.git`) and extract it anywhere permanent (e.g. `Documents\Payload`).
 2. Double-click **`install.bat`**:
    - Automatically checks for **Node.js 22+** (installs via `winget` if missing).
    - Registers Payload to start silently in the background on Windows login.
@@ -70,7 +70,7 @@ Payload reads your local Antigravity session transcripts (`~/.gemini/antigravity
 Requires **Node.js v22.0+** (uses built-in `node:sqlite`).
 
 ```bash
-git clone https://github.com/salahrgb1977/payload.git
+git clone https://github.com/srgb197/payload.git
 cd payload
 npm start
 ```
@@ -101,4 +101,4 @@ Open **[http://127.0.0.1:47821](http://127.0.0.1:47821)** in your browser.
 
 ## License
 
-[MIT](LICENSE) © 2026 [salahrgb1977](https://github.com/salahrgb1977)
+[MIT](LICENSE) © 2026 [srgb197](https://github.com/srgb197)
