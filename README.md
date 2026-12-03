@@ -6,6 +6,7 @@
 
 **A lightweight, zero-dependency local token usage dashboard & Desktop PWA for Google Antigravity.**
 
+[![Release](https://img.shields.io/github/v/release/srgb197/payload?style=flat-square&color=10a37f)](https://github.com/srgb197/payload/releases/latest)
 [![Node.js 22+](https://img.shields.io/badge/Node.js-22%2B-10a37f?style=flat-square&logo=node.js&logoColor=white)](https://nodejs.org/)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-0-3b82f6?style=flat-square)](package.json)
 [![License: MIT](https://img.shields.io/badge/License-MIT-8b5cf6?style=flat-square)](LICENSE)
@@ -58,7 +59,7 @@ Payload reads your local Antigravity session transcripts (`~/.gemini/antigravity
 
 ### Windows (One-Click Installer)
 
-1. Download the [latest ZIP](../../archive/refs/heads/main.zip) (or `git clone https://github.com/srgb197/payload.git`) and extract it anywhere permanent (e.g. `Documents\Payload`).
+1. Download **`Payload-v1.0.0-Windows.zip`** from the [Latest Release](https://github.com/srgb197/payload/releases/latest) and extract it anywhere permanent (e.g. `Documents\Payload`).
 2. Double-click **`install.bat`**:
    - Automatically checks for **Node.js 22+** (installs via `winget` if missing).
    - Registers Payload to start silently in the background on Windows login.
