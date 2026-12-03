@@ -34,9 +34,9 @@ if not defined NODE_EXE (
   exit /b 1
 )
 
-for /f "tokens=1 delims=." %%v in ('"%NODE_EXE%" -p "process.versions.node"') do set "NODE_MAJOR=%%v"
-if %NODE_MAJOR% LSS 22 (
-  echo [WARNING] Node.js v22 or newer is required ^(found v%NODE_MAJOR%^).
+for /f "tokens=1 delims=." %%v in ('call "%NODE_EXE%" -p "process.versions.node"') do set "NODE_MAJOR=%%v"
+if !NODE_MAJOR! LSS 22 (
+  echo [WARNING] Node.js v22 or newer is required ^(found v!NODE_MAJOR!^).
   echo Updating Node.js LTS via winget...
   winget install -e --id OpenJS.NodeJS.LTS --accept-package-agreements --accept-source-agreements
 )
@@ -84,7 +84,7 @@ echo [5/5] Launching Payload...
 wscript.exe "%APP_DIR%\launch-payload.vbs"
 
 echo.
-echo Done! Payload is running at http://127.0.0.1:47821
+echo Done. Payload is running at http://127.0.0.1:47821
 echo Tip: Double-click launch-payload.vbs anytime to auto-start the server and open Payload.
 echo.
 pause
