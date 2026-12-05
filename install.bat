@@ -70,8 +70,35 @@ echo [3/5] Creating smart Payload launcher...
   echo   WshShell.Run """%NODE_EXE%"" server.js", 0, False
   echo   WScript.Sleep 700
   echo End If
+  echo url = "http://127.0.0.1:47821"
+  echo launched = False
+  echo progId = WshShell.RegRead^("HKCU\Software\Microsoft\Windows\Shell\Associations\UrlAssociations\https\UserChoice\ProgId"^)
+  echo If Err.Number = 0 And Len^(progId^) ^> 0 Then
+  echo   cmd = WshShell.RegRead^("HKCR\" ^& progId ^& "\shell\open\command\"^)
+  echo   If Err.Number = 0 And Len^(cmd^) ^> 0 Then
+  echo     exePath = ""
+  echo     cmd = Trim^(cmd^)
+  echo     If Left^(cmd, 1^) = """" Then
+  echo       q2 = InStr^(2, cmd, """"^)
+  echo       If q2 ^> 2 Then exePath = Mid^(cmd, 2, q2 - 2^)
+  echo     Else
+  echo       sp = InStr^(1, cmd, " "^)
+  echo       If sp ^> 1 Then exePath = Left^(cmd, sp - 1^) Else exePath = cmd
+  echo     End If
+  echo     If Len^(exePath^) ^> 0 Then
+  echo       exeLower = LCase^(exePath^)
+  echo       If InStr^(exeLower, "chrome.exe"^) ^> 0 Or InStr^(exeLower, "msedge.exe"^) ^> 0 Or InStr^(exeLower, "brave.exe"^) ^> 0 Or InStr^(exeLower, "vivaldi.exe"^) ^> 0 Or InStr^(exeLower, "opera.exe"^) ^> 0 Or InStr^(exeLower, "arc.exe"^) ^> 0 Then
+  echo         WshShell.Run """" ^& exePath ^& """ --app=" ^& url, 1, False
+  echo         launched = True
+  echo       End If
+  echo     End If
+  echo   End If
+  echo End If
+  echo If Not launched Then
+  echo   Err.Clear
+  echo   WshShell.Run "cmd /c start """" " ^& url, 0, False
+  echo End If
   echo On Error GoTo 0
-  echo WshShell.Run "cmd /c start """" msedge --app=http://127.0.0.1:47821 || start """" chrome --app=http://127.0.0.1:47821 || start """" http://127.0.0.1:47821", 0, False
 ) > "%APP_DIR%\launch-payload.vbs"
 
 :: 5. Register Windows Startup entry (no admin needed)
