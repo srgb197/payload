@@ -4,14 +4,14 @@
 
 # Payload
 
-**Pure Rust native token usage monitor for Google Antigravity.**
+**A fast, pure-Rust native token usage monitor for Google Antigravity.**
 
 *33 ms launch · ~22 MB RAM · 4.65 MB standalone binary · 100% local*
 
 [![Release](https://img.shields.io/github/v/release/srgb197/payload?style=flat-square&color=d42e34)](https://github.com/srgb197/payload/releases/latest)
 [![Rust](https://img.shields.io/badge/Rust-2021-d42e34?style=flat-square&logo=rust&logoColor=white)](Cargo.toml)
-[![RAM Usage](https://img.shields.io/badge/RAM-~22%20MB-10a37f?style=flat-square)](#rust-native-vs-legacy-pwa)
-[![Launch Time](https://img.shields.io/badge/launch-33%20ms-3b82f6?style=flat-square)](#rust-native-vs-legacy-pwa)
+[![RAM Usage](https://img.shields.io/badge/RAM-~22%20MB-10a37f?style=flat-square)](#why-payload)
+[![Launch Time](https://img.shields.io/badge/launch-33%20ms-3b82f6?style=flat-square)](#why-payload)
 [![License: MIT](https://img.shields.io/badge/License-MIT-8b5cf6?style=flat-square)](LICENSE)
 [![Local Only](https://img.shields.io/badge/privacy-100%25%20local-10a37f?style=flat-square)](#privacy--architecture)
 
@@ -20,19 +20,6 @@
 <img src="assets/preview-overview.png" alt="Payload Dashboard Overview" width="900" />
 
 </div>
-
----
-
-## Rust Native vs. Legacy PWA
-
-Payload `v2.0` is a ground-up native rewrite in **Rust** (`eframe` / `egui` + `rusqlite` + `notify`), replacing the old Node.js + browser PWA stack with a single `4.65 MB` executable:
-
-| Metric | Payload v2.0 (Rust Native) | Legacy v1.x (PWA + Node.js) |
-| :--- | :---: | :---: |
-| **Memory (Private WS)** | **`~22 MB`** | `~218 MB` *(9 Edge processes + Node)* |
-| **Launch to First Frame** | **`33 ms`** *(instant snapshot)* | Browser + server startup |
-| **Distribution** | **Single `4.65 MB` `.exe`** | Node.js 22+ & browser runtime |
-| **Scroll & Animations** | **Native monitor VSync (60–165 Hz)** | Browser-throttled |
 
 ---
 
@@ -53,26 +40,32 @@ Payload `v2.0` is a ground-up native rewrite in **Rust** (`eframe` / `egui` + `r
 
 ---
 
+## Why Payload?
+
+Payload reads your local Google Antigravity transcripts (`~/.gemini/antigravity/brain`) and renders a clean, real-time analytics dashboard in a native desktop window—built in pure **Rust** (`eframe` / `egui` + `rusqlite` + `notify`) for **33 ms startup**, **~22 MB RAM**, **zero telemetry**, and **zero runtime dependencies**.
+
+---
+
 ## Features
 
-- **Instant Frame-1 Startup:** Loads a compact local snapshot (`%APPDATA%\Payload\snapshot_v1.json`) in `33 ms` before opening the window, then silently refreshes in the background via a native `notify` filesystem watcher.
-- **Smooth Native-Hz Motion:** Kinetic smooth scrolling locked to your monitor's refresh rate, smooth chart morphing when toggling **Total / Output**, and a fixed stage height across **Daily / Weekly / Monthly / Cumulative** so the layout never jumps.
+- **Instant Frame-1 Startup:** Loads a compact local snapshot (`%APPDATA%\Payload\snapshot_v1.json`) in `33 ms` before opening the window, then silently updates in the background via a native filesystem watcher.
+- **Native-Hz Smooth Motion:** Kinetic smooth scrolling locked to your monitor's refresh rate (60–165 Hz), smooth chart morphing when toggling **Total / Output**, and a fixed stage height across **Daily / Weekly / Monthly / Cumulative** so the layout never jumps.
 - **6 Built-in Themes:** Switch live in **Settings** between **Emerald**, **Crimson**, **Amber**, **Cobalt**, **Violet**, and **Mono** with smooth color transitions.
-- **Default & Wide Layout Modes:** Toggle between classic centered (`772px`) and wide centered (`1060px`) in **Settings** without losing clean proportions.
+- **Default & Wide Layout Modes:** Toggle between classic centered (`772px`) and wide centered (`1060px`) in **Settings**.
 - **At-a-Glance Metrics & Models:** Tracks **Lifetime tokens**, **Peak day**, **Longest & Current streaks**, **Today / This week / This month / This year**, 24-hour **Activity rhythm** + prompt cache hit rate, and model families (`Hydrogen`, `Neon`, `Flash`) with estimated pay-as-you-go API value.
-- **Multi-Profile & Compare:** Create secondary profiles, move chats between profiles (subagents follow their parent automatically), and compare two profiles side by side.
+- **Multi-Profile & Compare:** Create secondary profiles on the same machine, move chats between profiles (subagents follow their parent automatically), and compare two profiles side by side.
 - **Chat Inspector:** Search chats or workspaces, filter `All | Main | Subagents`, and click any chat for its full step-by-step token breakdown.
 
 ---
 
 ## Quick Start
 
-### Windows (Prebuilt Binary — Zero Dependencies)
+### Windows (Prebuilt Binary)
 
 1. Download **`Payload-v2.0.0-Windows.zip`** from the [Latest Release](https://github.com/srgb197/payload/releases/latest).
 2. Extract **`payload.exe`** anywhere and double-click to launch.
 
-*(No Node.js, no browser, no installer, and no background services required.)*
+*(Single `4.65 MB` executable—no installer, no external runtimes, and no background services required.)*
 
 ### Build from Source
 
