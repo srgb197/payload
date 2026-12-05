@@ -1,13 +1,5 @@
-# Personal local user data (never commit)
-profile.json
-profiles.json
-
-# Generated per-machine launchers
-start-silent.vbs
-launch-payload.vbs
-
-# OS / logs
-*.log
+/target
+**/*.rs.bk
+*.pdb
 .DS_Store
 Thumbs.db
-node_modules/

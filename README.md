@@ -1,14 +1,17 @@
 <div align="center">
 
-<img src="public/icon-192.png" alt="Payload logo" width="72" height="72" />
+<img src="assets/icon.png" alt="Payload logo" width="76" height="76" />
 
 # Payload
 
-**A lightweight, zero-dependency local token usage dashboard & Desktop PWA for Google Antigravity.**
+**Pure Rust native token usage monitor for Google Antigravity.**
 
-[![Release](https://img.shields.io/github/v/release/srgb197/payload?style=flat-square&color=10a37f)](https://github.com/srgb197/payload/releases/latest)
-[![Node.js 22+](https://img.shields.io/badge/Node.js-22%2B-10a37f?style=flat-square&logo=node.js&logoColor=white)](https://nodejs.org/)
-[![Zero Dependencies](https://img.shields.io/badge/dependencies-0-3b82f6?style=flat-square)](package.json)
+*33 ms launch · ~22 MB RAM · 4.65 MB standalone binary · 100% local*
+
+[![Release](https://img.shields.io/github/v/release/srgb197/payload?style=flat-square&color=d42e34)](https://github.com/srgb197/payload/releases/latest)
+[![Rust](https://img.shields.io/badge/Rust-2021-d42e34?style=flat-square&logo=rust&logoColor=white)](Cargo.toml)
+[![RAM Usage](https://img.shields.io/badge/RAM-~22%20MB-10a37f?style=flat-square)](#rust-native-vs-legacy-pwa)
+[![Launch Time](https://img.shields.io/badge/launch-33%20ms-3b82f6?style=flat-square)](#rust-native-vs-legacy-pwa)
 [![License: MIT](https://img.shields.io/badge/License-MIT-8b5cf6?style=flat-square)](LICENSE)
 [![Local Only](https://img.shields.io/badge/privacy-100%25%20local-10a37f?style=flat-square)](#privacy--architecture)
 
@@ -17,6 +20,19 @@
 <img src="assets/preview-overview.png" alt="Payload Dashboard Overview" width="900" />
 
 </div>
+
+---
+
+## Rust Native vs. Legacy PWA
+
+Payload `v2.0` is a ground-up native rewrite in **Rust** (`eframe` / `egui` + `rusqlite` + `notify`), replacing the old Node.js + browser PWA stack with a single `4.65 MB` executable:
+
+| Metric | Payload v2.0 (Rust Native) | Legacy v1.x (PWA + Node.js) |
+| :--- | :---: | :---: |
+| **Memory (Private WS)** | **`~22 MB`** | `~218 MB` *(9 Edge processes + Node)* |
+| **Launch to First Frame** | **`33 ms`** *(instant snapshot)* | Browser + server startup |
+| **Distribution** | **Single `4.65 MB` `.exe`** | Node.js 22+ & browser runtime |
+| **Scroll & Animations** | **Native monitor VSync (60–165 Hz)** | Browser-throttled |
 
 ---
 
@@ -37,46 +53,38 @@
 
 ---
 
-## Why Payload?
-
-Payload reads your local Antigravity session transcripts (`~/.gemini/antigravity/brain`) and renders a fast, real-time, Codex-inspired analytics dashboard in your browser or as an installable Desktop PWA—with **zero external npm packages**, **zero telemetry**, and **~35 MB background RAM**.
-
----
-
 ## Features
 
-- **Real-Time Sync (SSE + File Watcher):** Automatically updates as you chat in Antigravity—no manual refreshing or RPC probing.
-- **At-a-Glance Metrics:** Tracks **Lifetime tokens**, **Peak day**, **Longest & Current streaks**, plus **Today**, **This week**, **This month**, and **This year**.
-- **Interactive Activity Graphs:** Switch smoothly between **Daily** (53×7 contribution grid with ambient shimmer), **Weekly**, **Monthly**, and **Cumulative** charts.
-- **Total vs. Output Toggle:** Switch between total processed tokens (`input + cache_read + output`) and newly generated **Output** tokens only.
-- **Activity Rhythm & Model Breakdown:** 24-hour local activity sparkbar with prompt cache hit rate, plus top models grouped by family (`Hydrogen`, `Neon`, `Flash`) with estimated pay-as-you-go API value.
-- **Multi-Profile Support & Compare:** Create secondary profiles on the same machine, move chats between profiles (subagents follow their parent chat automatically), and compare two profiles side by side.
-- **Chat Inspector & Tooltips:** Search/filter all chats with `Today` / `Yesterday` date breakers, click any chat for its step-by-step timeline, and hover any control for contextual tooltips.
+- **Instant Frame-1 Startup:** Loads a compact local snapshot (`%APPDATA%\Payload\snapshot_v1.json`) in `33 ms` before opening the window, then silently refreshes in the background via a native `notify` filesystem watcher.
+- **Smooth Native-Hz Motion:** Kinetic smooth scrolling locked to your monitor's refresh rate, smooth chart morphing when toggling **Total / Output**, and a fixed stage height across **Daily / Weekly / Monthly / Cumulative** so the layout never jumps.
+- **6 Built-in Themes:** Switch live in **Settings** between **Emerald**, **Crimson**, **Amber**, **Cobalt**, **Violet**, and **Mono** with smooth color transitions.
+- **Default & Wide Layout Modes:** Toggle between classic centered (`772px`) and wide centered (`1060px`) in **Settings** without losing clean proportions.
+- **At-a-Glance Metrics & Models:** Tracks **Lifetime tokens**, **Peak day**, **Longest & Current streaks**, **Today / This week / This month / This year**, 24-hour **Activity rhythm** + prompt cache hit rate, and model families (`Hydrogen`, `Neon`, `Flash`) with estimated pay-as-you-go API value.
+- **Multi-Profile & Compare:** Create secondary profiles, move chats between profiles (subagents follow their parent automatically), and compare two profiles side by side.
+- **Chat Inspector:** Search chats or workspaces, filter `All | Main | Subagents`, and click any chat for its full step-by-step token breakdown.
 
 ---
 
 ## Quick Start
 
-### Windows (One-Click Installer)
+### Windows (Prebuilt Binary — Zero Dependencies)
 
-1. Download **`Payload-v1.0.0-Windows.zip`** from the [Latest Release](https://github.com/srgb197/payload/releases/latest) and extract it anywhere permanent (e.g. `Documents\Payload`).
-2. Double-click **`install.bat`**:
-   - Automatically checks for **Node.js 22+** (installs via `winget` if missing).
-   - Registers Payload to start silently in the background on Windows login.
-   - Creates **`launch-payload.vbs`** (auto-starts the server if stopped and opens Payload in a standalone app window).
-3. *(Optional)* Click **Install App** in the top-right corner of the browser to install the Desktop PWA.
+1. Download **`Payload-v2.0.0-Windows.zip`** from the [Latest Release](https://github.com/srgb197/payload/releases/latest).
+2. Extract **`payload.exe`** anywhere and double-click to launch.
 
-### macOS / Linux / Manual Run
+*(No Node.js, no browser, no installer, and no background services required.)*
 
-Requires **Node.js v22.0+** (uses built-in `node:sqlite`).
+### Build from Source
+
+Requires [Rust](https://rustup.rs/) (`1.75+`):
 
 ```bash
 git clone https://github.com/srgb197/payload.git
 cd payload
-npm start
+cargo build --release
 ```
 
-Open **[http://127.0.0.1:47821](http://127.0.0.1:47821)** in your browser.
+The optimized binary will be at `target/release/payload.exe`.
 
 ---
 
@@ -84,22 +92,22 @@ Open **[http://127.0.0.1:47821](http://127.0.0.1:47821)** in your browser.
 
 | Key | Action |
 | :--- | :--- |
-| `1` `2` `3` `4` | Switch between **Daily**, **Weekly**, **Monthly**, **Cumulative** |
-| `T` | Toggle **Total** / **Output** tokens |
-| `/` | Focus chat search |
-| `R` | Resync latest token data |
-| `Esc` | Close active modal, profile menu, or `Move` mode |
+| `1` – `4` | Switch **Daily / Weekly / Monthly / Cumulative** |
+| `T` | Toggle **Total / Output** tokens |
+| `/` | Focus **Search chats** |
+| `R` | Force rescan / refresh |
+| `Esc` | Close active modal, menu, dropdown, or Move mode |
 
 ---
 
 ## Privacy & Architecture
 
-- **100% Local:** Everything runs on `127.0.0.1:47821`. Nothing is ever sent to any external server.
-- **Read-Only Data Access:** Reads `~/.gemini/antigravity/brain/*/.system_generated/logs/transcript.jsonl` with an `mtime + size` cache and opens `~/.gemini/antigravity/conversation_summaries.db` in read-only mode.
-- **Uninstall (Windows):** Double-click `uninstall.bat` to stop the background server and remove the Windows Startup entry.
+- **100% Local:** Reads only your local Antigravity transcripts in `~/.gemini/antigravity/brain` and conversation metadata in `~/.gemini/antigravity/conversation_summaries.db`.
+- **Zero Network Calls:** No telemetry, no analytics, no outbound requests.
+- **Local State:** Profiles, theme, layout preference, and startup snapshot are stored locally in `%APPDATA%\Payload\`.
 
 ---
 
 ## License
 
-[MIT](LICENSE) © 2026 [srgb197](https://github.com/srgb197)
+[MIT](LICENSE)
