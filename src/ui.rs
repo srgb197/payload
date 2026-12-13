@@ -129,6 +129,14 @@ fn anim_press_scale(ctx: &egui::Context, id: Id, pressed: bool) -> f32 {
     1.0 - 0.038 * p
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ProjectSort {
+    Recent,
+    Tokens,
+    Cost,
+    Chats,
+}
+
 pub enum ActiveModal {
     None,
     SessionDetail(SessionDetail),
@@ -147,6 +155,12 @@ pub enum ActiveModal {
         b_id: String,
         data: CompareResult,
     },
+    ProjectPicker {
+        search: String,
+        sort: ProjectSort,
+        sort_anim: f32,
+        draft: Vec<String>,
+    },
 }
 
 pub struct PayloadApp {
@@ -161,6 +175,7 @@ pub struct PayloadApp {
     pub wide_anim: f32,
     pub theme: AppTheme,
     pub palette: ThemePalette,
+    pub watched_projects: Vec<String>,
     pub active_tab: ActivityTab,
     pub panel_anim_start: Instant,
     pub session_filter: SessionFilter,
@@ -215,6 +230,7 @@ impl PayloadApp {
         initial: StatsPayload,
         initial_wide: bool,
         initial_theme: AppTheme,
+        initial_watched: Vec<String>,
         loaded_from_snapshot: bool,
     ) -> Self {
         let initial_palette = initial_theme.palette();
@@ -288,6 +304,7 @@ impl PayloadApp {
             wide_anim: if initial_wide { 1.0 } else { 0.0 },
             theme: initial_theme,
             palette: initial_palette,
+            watched_projects: initial_watched,
             active_tab: ActivityTab::Daily,
             panel_anim_start,
             session_filter: SessionFilter::All,
@@ -474,6 +491,44 @@ impl PayloadApp {
             style.visuals.selection.stroke = Stroke::new(1.0, p.l4);
             ctx.set_style(style);
         }
+    }
+
+    fn resolved_watched_projects(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for w in &self.watched_projects {
+            if self.stats.projects.iter().any(|p| &p.workspace == w) && !out.contains(w) {
+                out.push(w.clone());
+                if out.len() >= 4 {
+                    return out;
+                }
+            }
+        }
+        // Fill remaining slots with top real named workspaces (skipping "Unassigned" unless nothing else)
+        for p in &self.stats.projects {
+            if p.workspace != "Unassigned" && !out.contains(&p.workspace) {
+                out.push(p.workspace.clone());
+                if out.len() >= 4 {
+                    return out;
+                }
+            }
+        }
+        for p in &self.stats.projects {
+            if !out.contains(&p.workspace) {
+                out.push(p.workspace.clone());
+                if out.len() >= 4 {
+                    break;
+                }
+            }
+        }
+        out
+    }
+
+    fn set_watched_projects(&mut self, projects: Vec<String>) {
+        let trimmed: Vec<String> = projects.into_iter().take(4).collect();
+        self.watched_projects = trimmed.clone();
+        let mut store = load_store();
+        store.watched_projects = trimmed;
+        let _ = save_store(&store);
     }
 
     fn get_or_load_avatar(
@@ -1219,147 +1274,183 @@ impl eframe::App for PayloadApp {
                                     }
                                 });
 
-                                // Projects / Workspaces Breakdown Card (CodeBurn-style)
+                                // Projects Watchlist (4-column card matching Payload summary aesthetic)
                                 if !self.stats.projects.is_empty() {
-                                    ui.add_space(16.0);
-                                    let shown_projects: Vec<_> = self.stats.projects.iter().take(5).cloned().collect();
-                                    let proj_card_h = 54.0 + shown_projects.len() as f32 * 36.0;
-                                    let (p_rect, p_resp) = ui.allocate_exact_size(Vec2::new(container_w, proj_card_h), Sense::hover());
-                                    let ph = anim_hover(ui.ctx(), Id::new("card_projects_hover"), p_resp.hovered());
-                                    let p_border = lerp_color(BORDER_COLOR, BORDER_HOVER, ph);
-                                    ui.painter().rect(
-                                        p_rect,
-                                        Rounding::same(14.0),
-                                        BG_COLOR,
-                                        Stroke::new(1.0, p_border),
-                                    );
-                                    let mut p_ui = ui.new_child(
-                                        egui::UiBuilder::new()
-                                            .max_rect(p_rect.shrink2(Vec2::new(18.0, 16.0)))
-                                            .layout(Layout::top_down(Align::LEFT)),
-                                    );
-                                    p_ui.horizontal(|ui| {
-                                        let pt = ui.label(
-                                            RichText::new("Projects")
-                                                .size(15.0)
-                                                .strong()
-                                                .color(TEXT_PRIMARY),
-                                        );
-                                        if pt.hovered() {
-                                            hovered_tip_key = Some((
-                                                "proj_hdr".into(),
-                                                pt.rect,
-                                                "Token & cost breakdown by workspace — click any project to filter chats".into(),
-                                            ));
-                                        }
-                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                            ui.label(
-                                                RichText::new(format!("{} workspaces", self.stats.projects.len()))
-                                                    .size(12.0)
-                                                    .color(TEXT_MUTED),
-                                            );
-                                        });
-                                    });
-                                    p_ui.add_space(10.0);
-
-                                    let max_proj_val = shown_projects
+                                    ui.add_space(34.0);
+                                    let watched_names = self.resolved_watched_projects();
+                                    let watched_items: Vec<_> = watched_names
                                         .iter()
-                                        .map(|p| if self.output_only { p.output_tokens } else { p.total_tokens })
-                                        .max()
-                                        .unwrap_or(1)
-                                        .max(1);
-                                    let mut clicked_proj: Option<String> = None;
+                                        .filter_map(|name| {
+                                            self.stats.projects.iter().find(|p| &p.workspace == name).cloned()
+                                        })
+                                        .collect();
 
-                                    for proj in &shown_projects {
-                                        let pval = if self.output_only { proj.output_tokens } else { proj.total_tokens };
-                                        let is_sel = self.selected_project.as_deref() == Some(proj.workspace.as_str());
-                                        let (row_rect, row_resp) = p_ui.allocate_exact_size(
-                                            Vec2::new(p_ui.available_width(), 32.0),
-                                            Sense::click(),
+                                    ui.allocate_ui_with_layout(
+                                        Vec2::new(container_w, 28.0),
+                                        Layout::left_to_right(Align::Center),
+                                        |ui| {
+                                            let pt = ui.label(
+                                                RichText::new("Projects")
+                                                    .size(15.0)
+                                                    .strong()
+                                                    .color(TEXT_PRIMARY),
+                                            );
+                                            if pt.hovered() {
+                                                hovered_tip_key = Some((
+                                                    "proj_hdr".into(),
+                                                    pt.rect,
+                                                    "Your 4 pinned workspaces — click any card to filter chats, or Choose to customize".into(),
+                                                ));
+                                            }
+                                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                                let choose_resp = draw_ghost_pill(ui, "Choose", false);
+                                                if choose_resp.clicked() {
+                                                    self.open_dropdown = None;
+                                                    self.modal = ActiveModal::ProjectPicker {
+                                                        search: String::new(),
+                                                        sort: ProjectSort::Recent,
+                                                        sort_anim: 0.0,
+                                                        draft: watched_names.clone(),
+                                                    };
+                                                }
+                                                if choose_resp.hovered() {
+                                                    hovered_tip_key = Some((
+                                                        "proj_choose".into(),
+                                                        choose_resp.rect,
+                                                        format!(
+                                                            "Pick up to 4 projects from {} workspaces",
+                                                            self.stats.projects.len()
+                                                        ),
+                                                    ));
+                                                }
+                                            });
+                                        },
+                                    );
+                                    ui.add_space(10.0);
+
+                                    if !watched_items.is_empty() {
+                                        let card_h = 88.0;
+                                        let (rect, card_resp) = ui.allocate_exact_size(Vec2::new(container_w, card_h), Sense::hover());
+                                        let ch = anim_hover(ui.ctx(), Id::new("projects_bento_h"), card_resp.hovered());
+                                        let border = lerp_color(BORDER_COLOR, BORDER_HOVER, ch);
+                                        ui.painter().rect(
+                                            rect,
+                                            Rounding::same(14.0),
+                                            BG_COLOR,
+                                            Stroke::new(1.0, border),
                                         );
-                                        if row_resp.hovered() {
-                                            p_ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+
+                                        let cols_n = watched_items.len().max(1);
+                                        let col_w = container_w / cols_n as f32;
+                                        let mut clicked_proj: Option<String> = None;
+
+                                        for (idx, proj) in watched_items.iter().enumerate() {
+                                            let cell_rect = Rect::from_min_size(
+                                                Pos2::new(rect.left() + idx as f32 * col_w, rect.top()),
+                                                Vec2::new(col_w, card_h),
+                                            );
+                                            if idx + 1 < cols_n {
+                                                ui.painter().line_segment(
+                                                    [
+                                                        Pos2::new(cell_rect.right(), rect.top() + 18.0),
+                                                        Pos2::new(cell_rect.right(), rect.bottom() - 18.0),
+                                                    ],
+                                                    Stroke::new(1.0, DIVIDER_COLOR),
+                                                );
+                                            }
+                                            let cell_resp = ui.interact(
+                                                cell_rect,
+                                                Id::new(("proj_col_cell", &proj.workspace, idx)),
+                                                Sense::click(),
+                                            );
+                                            if cell_resp.hovered() {
+                                                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                            }
+                                            let is_sel = self.selected_project.as_deref() == Some(proj.workspace.as_str());
+                                            let cell_h = anim_hover(
+                                                ui.ctx(),
+                                                Id::new(("proj_col_h", &proj.workspace, idx)),
+                                                cell_resp.hovered() || is_sel,
+                                            );
+                                            if is_sel {
+                                                ui.painter().rect_filled(
+                                                    cell_rect.shrink(3.0),
+                                                    Rounding::same(11.0),
+                                                    Color32::from_rgba_unmultiplied(
+                                                        self.palette.l3.r(),
+                                                        self.palette.l3.g(),
+                                                        self.palette.l3.b(),
+                                                        22,
+                                                    ),
+                                                );
+                                                ui.painter().line_segment(
+                                                    [
+                                                        Pos2::new(cell_rect.center().x - 20.0, cell_rect.bottom() - 2.0),
+                                                        Pos2::new(cell_rect.center().x + 20.0, cell_rect.bottom() - 2.0),
+                                                    ],
+                                                    Stroke::new(2.0, self.palette.l4),
+                                                );
+                                            }
+
+                                            let pval = if self.output_only { proj.output_tokens } else { proj.total_tokens };
+                                            let val_col = lerp_color(TEXT_PRIMARY, self.palette.l4, cell_h);
+                                            ui.painter().text(
+                                                Pos2::new(cell_rect.center().x, cell_rect.center().y - 16.0),
+                                                Align2::CENTER_CENTER,
+                                                format_compact_tokens(pval),
+                                                FontId::proportional(16.5),
+                                                val_col,
+                                            );
+                                            let max_chars = ((col_w - 22.0) / 7.2).clamp(10.0, 24.0) as usize;
+                                            ui.painter().text(
+                                                Pos2::new(cell_rect.center().x, cell_rect.center().y + 5.0),
+                                                Align2::CENTER_CENTER,
+                                                truncate_chars(&proj.workspace, max_chars),
+                                                FontId::proportional(12.5),
+                                                if is_sel { TEXT_PRIMARY } else { TEXT_SECONDARY },
+                                            );
+                                            ui.painter().text(
+                                                Pos2::new(cell_rect.center().x, cell_rect.center().y + 23.0),
+                                                Align2::CENTER_CENTER,
+                                                format!(
+                                                    "{} {} · {}",
+                                                    proj.sessions,
+                                                    if proj.sessions == 1 { "chat" } else { "chats" },
+                                                    format_usd(proj.estimated_cost_usd)
+                                                ),
+                                                FontId::proportional(11.0),
+                                                lerp_color(TEXT_MUTED, self.palette.l3, if is_sel { 0.85 } else { cell_h * 0.65 }),
+                                            );
+
+                                            if cell_resp.clicked() {
+                                                clicked_proj = Some(proj.workspace.clone());
+                                            }
+                                            if cell_resp.hovered() {
+                                                let rel = if proj.last_active_at.is_empty() {
+                                                    String::new()
+                                                } else {
+                                                    format!(" · {}", format_relative_time(&proj.last_active_at))
+                                                };
+                                                hovered_tip_key = Some((
+                                                    format!("proj_bento_{idx}"),
+                                                    cell_rect,
+                                                    format!(
+                                                        "{} · {} {}{} — click to filter chats",
+                                                        proj.workspace,
+                                                        format_exact_tokens(pval),
+                                                        metric_unit(self.output_only),
+                                                        rel
+                                                    ),
+                                                ));
+                                            }
                                         }
-                                        let rh = anim_hover(p_ui.ctx(), Id::new(("proj_row_h", &proj.workspace)), row_resp.hovered());
-                                        if is_sel {
-                                            p_ui.painter().rect(
-                                                row_rect,
-                                                Rounding::same(8.0),
-                                                Color32::from_rgba_unmultiplied(self.palette.l3.r(), self.palette.l3.g(), self.palette.l3.b(), 28),
-                                                Stroke::new(1.0, Color32::from_rgba_unmultiplied(self.palette.l4.r(), self.palette.l4.g(), self.palette.l4.b(), 120)),
-                                            );
-                                        } else if rh > 0.01 {
-                                            p_ui.painter().rect_filled(
-                                                row_rect,
-                                                Rounding::same(8.0),
-                                                Color32::from_rgba_unmultiplied(16, 16, 20, (255.0 * rh) as u8),
-                                            );
-                                        }
 
-                                        // Subtle proportional bar along bottom of row
-                                        let frac = (pval as f64 / max_proj_val as f64) as f32;
-                                        let bar_w = (row_rect.width() - 16.0) * frac.clamp(0.02, 1.0);
-                                        let bar_r = Rect::from_min_size(
-                                            Pos2::new(row_rect.left() + 8.0, row_rect.bottom() - 3.0),
-                                            Vec2::new(bar_w, 2.0),
-                                        );
-                                        p_ui.painter().rect_filled(
-                                            bar_r,
-                                            Rounding::same(1.0),
-                                            Color32::from_rgba_unmultiplied(
-                                                self.palette.l3.r(),
-                                                self.palette.l3.g(),
-                                                self.palette.l3.b(),
-                                                if is_sel || rh > 0.2 { 210 } else { 115 },
-                                            ),
-                                        );
-
-                                        let mut row_ui = p_ui.new_child(
-                                            egui::UiBuilder::new()
-                                                .max_rect(row_rect.shrink2(Vec2::new(8.0, 2.0)))
-                                                .layout(Layout::left_to_right(Align::Center)),
-                                        );
-                                        row_ui.label(
-                                            RichText::new(truncate_chars(&proj.workspace, 32))
-                                                .size(13.0)
-                                                .strong()
-                                                .color(if is_sel { self.palette.l4 } else { TEXT_PRIMARY }),
-                                        );
-                                        row_ui.add_space(8.0);
-                                        row_ui.label(
-                                            RichText::new(format!(
-                                                "{} {}",
-                                                proj.sessions,
-                                                if proj.sessions == 1 { "chat" } else { "chats" }
-                                            ))
-                                            .size(11.5)
-                                            .color(TEXT_MUTED),
-                                        );
-                                        row_ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                            ui.label(
-                                                RichText::new(format_usd(proj.estimated_cost_usd))
-                                                    .size(13.0)
-                                                    .color(lerp_color(self.palette.l3, self.palette.l4, rh)),
-                                            );
-                                            ui.add_space(14.0);
-                                            ui.label(
-                                                RichText::new(format_compact_tokens(pval))
-                                                    .size(13.0)
-                                                    .color(TEXT_SECONDARY),
-                                            );
-                                        });
-
-                                        if row_resp.clicked() {
-                                            clicked_proj = Some(proj.workspace.clone());
-                                        }
-                                        p_ui.add_space(3.0);
-                                    }
-
-                                    if let Some(cp) = clicked_proj {
-                                        if self.selected_project.as_deref() == Some(cp.as_str()) {
-                                            self.selected_project = None;
-                                        } else {
-                                            self.selected_project = Some(cp);
+                                        if let Some(cp) = clicked_proj {
+                                            if self.selected_project.as_deref() == Some(cp.as_str()) {
+                                                self.selected_project = None;
+                                            } else {
+                                                self.selected_project = Some(cp);
+                                            }
                                         }
                                     }
                                 }
@@ -2606,6 +2697,70 @@ fn draw_filter_pills(ui: &mut Ui, current: &mut SessionFilter, filter_anim: f32)
     }
 }
 
+fn draw_project_sort_pills(ui: &mut Ui, current: &mut ProjectSort, sort_anim: f32) {
+    let items = [
+        (ProjectSort::Recent, "Recent", 56.0_f32),
+        (ProjectSort::Tokens, "Tokens", 56.0_f32),
+        (ProjectSort::Cost, "Cost", 44.0_f32),
+        (ProjectSort::Chats, "Chats", 50.0_f32),
+    ];
+    let pad = 2.0_f32;
+    let total_w = items.iter().map(|(_, _, w)| *w).sum::<f32>() + pad * 2.0;
+    let total_h = 28.0_f32;
+
+    let (outer, _) = ui.allocate_exact_size(Vec2::new(total_w, total_h), Sense::hover());
+    ui.painter().rect(
+        outer,
+        Rounding::same(14.0),
+        Color32::from_rgb(5, 5, 6),
+        Stroke::new(1.0, BORDER_COLOR),
+    );
+
+    let mut rects = [Rect::NOTHING; 4];
+    let mut cur_x = outer.left() + pad;
+    for (i, (_, _, w)) in items.iter().enumerate() {
+        rects[i] = Rect::from_min_size(Pos2::new(cur_x, outer.top() + pad), Vec2::new(*w, total_h - pad * 2.0));
+        cur_x += *w;
+    }
+
+    let seg_f = sort_anim.clamp(0.0, 3.0);
+    let idx0 = (seg_f.floor() as usize).min(3);
+    let idx1 = (idx0 + 1).min(3);
+    let frac = seg_f - idx0 as f32;
+    let thumb_left = lerp_f32(rects[idx0].left(), rects[idx1].left(), frac);
+    let thumb_right = lerp_f32(rects[idx0].right(), rects[idx1].right(), frac);
+    let thumb_rect = Rect::from_min_max(
+        Pos2::new(thumb_left, outer.top() + pad),
+        Pos2::new(thumb_right, outer.bottom() - pad),
+    );
+    ui.painter().rect(
+        thumb_rect,
+        Rounding::same(12.0),
+        Color32::from_rgb(31, 31, 36),
+        Stroke::new(1.0, Color32::from_rgb(46, 46, 54)),
+    );
+
+    for (i, (s, lbl, _)) in items.iter().enumerate() {
+        let r = rects[i];
+        let resp = ui.interact(r, Id::new(("proj_sort_pill", i)), Sense::click());
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        let active = *current == *s;
+        let ht = anim_hover(ui.ctx(), Id::new(("proj_sort_pill_h", i)), resp.hovered() || active);
+        ui.painter().text(
+            r.center(),
+            Align2::CENTER_CENTER,
+            *lbl,
+            FontId::proportional(12.0),
+            lerp_color(TEXT_MUTED, TEXT_PRIMARY, ht),
+        );
+        if resp.clicked() {
+            *current = *s;
+        }
+    }
+}
+
 fn draw_badge(ui: &mut Ui, text: &str, live: bool, palette: ThemePalette) {
     let col = if live { palette.l4 } else { TEXT_SECONDARY };
     let border = if live {
@@ -2784,10 +2939,15 @@ fn draw_active_modal(app: &mut PayloadApp, ctx: &egui::Context) {
     let mut modal_action_compare_reload: Option<(String, String)> = None;
     let mut modal_action_wide_mode: Option<bool> = None;
     let mut modal_action_theme: Option<AppTheme> = None;
+    let mut modal_action_watched_projects: Option<Vec<String>> = None;
     let palette = app.palette;
 
-    let is_small = matches!(app.modal, ActiveModal::Settings { .. } | ActiveModal::NewProfile { .. });
-    let max_w = (if is_small { 400.0_f32 } else { 680.0_f32 }).min(screen.width() - 48.0);
+    let base_w = match app.modal {
+        ActiveModal::Settings { .. } | ActiveModal::NewProfile { .. } => 400.0_f32,
+        ActiveModal::ProjectPicker { .. } => 560.0_f32,
+        _ => 680.0_f32,
+    };
+    let max_w = base_w.min(screen.width() - 48.0);
     let max_h = (screen.height() * 0.82).min(680.0);
 
     let y_offset = (1.0 - alpha) * 10.0;
@@ -3393,9 +3553,239 @@ fn draw_active_modal(app: &mut PayloadApp, ctx: &egui::Context) {
                             ui.add_space(12.0);
                         }
                     }
+
+                    ActiveModal::ProjectPicker {
+                        search,
+                        sort,
+                        sort_anim,
+                        draft,
+                    } => {
+                        let dt = ctx.input(|i| i.stable_dt).min(0.05);
+                        let sort_target = match *sort {
+                            ProjectSort::Recent => 0.0,
+                            ProjectSort::Tokens => 1.0,
+                            ProjectSort::Cost => 2.0,
+                            ProjectSort::Chats => 3.0,
+                        };
+                        *sort_anim += (sort_target - *sort_anim) * (1.0 - (-dt * 16.0).exp());
+
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| {
+                                ui.label(RichText::new("Watched Projects").size(16.0).strong().color(TEXT_PRIMARY));
+                                ui.label(
+                                    RichText::new(format!(
+                                        "Choose up to 4 workspaces to pin on your dashboard ({}/4 selected)",
+                                        draft.len()
+                                    ))
+                                    .size(12.0)
+                                    .color(TEXT_SECONDARY),
+                                );
+                            });
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if draw_close_button(ui, "project_picker").clicked() {
+                                    close_requested = true;
+                                }
+                            });
+                        });
+
+                        ui.add_space(12.0);
+                        ui.separator();
+                        ui.add_space(12.0);
+
+                        // Search + Sort pills row
+                        ui.horizontal(|ui| {
+                            draw_styled_text_input(ui, "proj_pick_search", search, "Search projects…", palette);
+                        });
+                        ui.add_space(10.0);
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("Sort by").size(12.0).color(TEXT_MUTED));
+                            ui.add_space(6.0);
+                            draw_project_sort_pills(ui, sort, *sort_anim);
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if draw_ghost_pill(ui, "Auto Top 4", false).clicked() {
+                                    *draft = app
+                                        .stats
+                                        .projects
+                                        .iter()
+                                        .filter(|p| p.workspace != "Unassigned")
+                                        .take(4)
+                                        .map(|p| p.workspace.clone())
+                                        .collect();
+                                }
+                            });
+                        });
+
+                        ui.add_space(12.0);
+                        ui.separator();
+                        ui.add_space(8.0);
+
+                        let pq = search.trim().to_lowercase();
+                        let mut sorted_projects: Vec<_> = app
+                            .stats
+                            .projects
+                            .iter()
+                            .filter(|p| pq.is_empty() || p.workspace.to_lowercase().contains(&pq))
+                            .cloned()
+                            .collect();
+                        match *sort {
+                            ProjectSort::Recent => sorted_projects.sort_by(|a, b| {
+                                b.last_active_at
+                                    .cmp(&a.last_active_at)
+                                    .then_with(|| b.total_tokens.cmp(&a.total_tokens))
+                            }),
+                            ProjectSort::Tokens => sorted_projects.sort_by(|a, b| {
+                                let av = if app.output_only { a.output_tokens } else { a.total_tokens };
+                                let bv = if app.output_only { b.output_tokens } else { b.total_tokens };
+                                bv.cmp(&av)
+                            }),
+                            ProjectSort::Cost => sorted_projects.sort_by(|a, b| {
+                                b.estimated_cost_usd
+                                    .partial_cmp(&a.estimated_cost_usd)
+                                    .unwrap_or(std::cmp::Ordering::Equal)
+                            }),
+                            ProjectSort::Chats => sorted_projects.sort_by(|a, b| {
+                                b.sessions
+                                    .cmp(&a.sessions)
+                                    .then_with(|| b.total_tokens.cmp(&a.total_tokens))
+                            }),
+                        }
+
+                        ScrollArea::vertical()
+                            .max_height((max_h - 235.0).max(160.0))
+                            .show(ui, |ui| {
+                                if sorted_projects.is_empty() {
+                                    ui.add_space(20.0);
+                                    ui.label(RichText::new("No matching projects.").size(13.0).color(TEXT_MUTED));
+                                    return;
+                                }
+                                let at_limit = draft.len() >= 4;
+                                for proj in &sorted_projects {
+                                    let is_checked = draft.contains(&proj.workspace);
+                                    let can_toggle = is_checked || !at_limit;
+                                    let row_w = ui.available_width();
+                                    let (row_rect, row_resp) = ui.allocate_exact_size(
+                                        Vec2::new(row_w, 42.0),
+                                        if can_toggle { Sense::click() } else { Sense::hover() },
+                                    );
+                                    if can_toggle && row_resp.hovered() {
+                                        ctx.set_cursor_icon(CursorIcon::PointingHand);
+                                    }
+                                    let rh = anim_hover(ctx, Id::new(("pp_row_h", &proj.workspace)), row_resp.hovered() && can_toggle);
+                                    if is_checked {
+                                        ui.painter().rect(
+                                            row_rect,
+                                            Rounding::same(9.0),
+                                            Color32::from_rgba_unmultiplied(palette.l3.r(), palette.l3.g(), palette.l3.b(), 22),
+                                            Stroke::new(1.0, Color32::from_rgba_unmultiplied(palette.l4.r(), palette.l4.g(), palette.l4.b(), 100)),
+                                        );
+                                    } else if rh > 0.01 {
+                                        ui.painter().rect_filled(
+                                            row_rect,
+                                            Rounding::same(9.0),
+                                            Color32::from_rgba_unmultiplied(22, 22, 27, (255.0 * rh) as u8),
+                                        );
+                                    }
+
+                                    // Custom rounded checkbox
+                                    let cb_rect = Rect::from_center_size(
+                                        Pos2::new(row_rect.left() + 18.0, row_rect.center().y),
+                                        Vec2::splat(16.0),
+                                    );
+                                    if is_checked {
+                                        ui.painter().rect_filled(cb_rect, Rounding::same(5.0), palette.l3);
+                                        // Crisp vector checkmark
+                                        let p1 = Pos2::new(cb_rect.left() + 4.0, cb_rect.center().y);
+                                        let p2 = Pos2::new(cb_rect.left() + 6.8, cb_rect.bottom() - 4.2);
+                                        let p3 = Pos2::new(cb_rect.right() - 3.6, cb_rect.top() + 4.5);
+                                        ui.painter().line_segment([p1, p2], Stroke::new(1.7, Color32::BLACK));
+                                        ui.painter().line_segment([p2, p3], Stroke::new(1.7, Color32::BLACK));
+                                    } else {
+                                        ui.painter().rect(
+                                            cb_rect,
+                                            Rounding::same(5.0),
+                                            Color32::from_rgb(14, 14, 17),
+                                            Stroke::new(1.0, if can_toggle { BORDER_HOVER } else { DIVIDER_COLOR }),
+                                        );
+                                    }
+
+                                    let alpha_txt = if can_toggle { 1.0 } else { 0.45 };
+                                    let name_col = Color32::from_rgba_unmultiplied(
+                                        255,
+                                        255,
+                                        255,
+                                        (255.0 * alpha_txt) as u8,
+                                    );
+                                    ui.painter().text(
+                                        Pos2::new(cb_rect.right() + 12.0, row_rect.center().y - 7.0),
+                                        Align2::LEFT_CENTER,
+                                        truncate_chars(&proj.workspace, 34),
+                                        FontId::proportional(13.0),
+                                        name_col,
+                                    );
+                                    let rel = if proj.last_active_at.is_empty() {
+                                        String::new()
+                                    } else {
+                                        format!(" · {}", format_relative_time(&proj.last_active_at))
+                                    };
+                                    ui.painter().text(
+                                        Pos2::new(cb_rect.right() + 12.0, row_rect.center().y + 9.0),
+                                        Align2::LEFT_CENTER,
+                                        format!(
+                                            "{} {}{}",
+                                            proj.sessions,
+                                            if proj.sessions == 1 { "chat" } else { "chats" },
+                                            rel
+                                        ),
+                                        FontId::proportional(11.0),
+                                        TEXT_MUTED,
+                                    );
+
+                                    let pval = if app.output_only { proj.output_tokens } else { proj.total_tokens };
+                                    ui.painter().text(
+                                        Pos2::new(row_rect.right() - 72.0, row_rect.center().y),
+                                        Align2::RIGHT_CENTER,
+                                        format_compact_tokens(pval),
+                                        FontId::proportional(13.0),
+                                        if can_toggle { TEXT_SECONDARY } else { TEXT_MUTED },
+                                    );
+                                    ui.painter().text(
+                                        Pos2::new(row_rect.right() - 12.0, row_rect.center().y),
+                                        Align2::RIGHT_CENTER,
+                                        format_usd(proj.estimated_cost_usd),
+                                        FontId::proportional(13.0),
+                                        if is_checked { palette.l4 } else { palette.l3 },
+                                    );
+
+                                    if can_toggle && row_resp.clicked() {
+                                        if is_checked {
+                                            draft.retain(|w| w != &proj.workspace);
+                                        } else {
+                                            draft.push(proj.workspace.clone());
+                                        }
+                                    }
+                                    ui.add_space(4.0);
+                                }
+                            });
+
+                        ui.add_space(12.0);
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if draw_primary_pill(ui, "Save", !draft.is_empty()).clicked() && !draft.is_empty() {
+                                modal_action_watched_projects = Some(draft.clone());
+                                close_requested = true;
+                            }
+                            ui.add_space(8.0);
+                            if draw_ghost_pill(ui, "Cancel", false).clicked() {
+                                close_requested = true;
+                            }
+                        });
+                    }
                 }
             });
         });
+
+    if let Some(next_watched) = modal_action_watched_projects {
+        app.set_watched_projects(next_watched);
+    }
 
     if let Some(next_theme) = modal_action_theme {
         app.set_theme(ctx, next_theme);

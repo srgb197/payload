@@ -200,6 +200,7 @@ fn main() -> eframe::Result<()> {
     };
     let initial_wide = store.wide_mode;
     let initial_theme = AppTheme::from_id(&store.theme);
+    let initial_watched = store.watched_projects.clone();
 
     let shared_cache = Arc::new(Mutex::new(HashMap::new()));
     let shared_scan = Arc::new(Mutex::new(empty_scan));
@@ -240,6 +241,7 @@ fn main() -> eframe::Result<()> {
                 initial_stats,
                 initial_wide,
                 initial_theme,
+                initial_watched,
                 loaded_from_snapshot,
             )))
         }),

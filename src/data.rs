@@ -49,6 +49,8 @@ pub struct ProfileStore {
     pub wide_mode: bool,
     #[serde(default = "default_theme_id")]
     pub theme: String,
+    #[serde(default)]
+    pub watched_projects: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -269,6 +271,8 @@ pub struct ProjectUsage {
     pub output_tokens: u64,
     pub sessions: usize,
     pub estimated_cost_usd: f64,
+    #[serde(default)]
+    pub last_active_at: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -689,6 +693,7 @@ pub fn load_store() -> ProfileStore {
                     assignments: HashMap::new(),
                     wide_mode: false,
                     theme: default_theme_id(),
+                    watched_projects: Vec::new(),
                 };
                 let _ = save_store(&store);
                 return store;
@@ -702,6 +707,7 @@ pub fn load_store() -> ProfileStore {
         assignments: HashMap::new(),
         wide_mode: false,
         theme: default_theme_id(),
+        watched_projects: Vec::new(),
     };
     let _ = save_store(&store);
     store
@@ -2173,11 +2179,15 @@ pub fn build_stats_for_profile(
             output_tokens: 0,
             sessions: 0,
             estimated_cost_usd: 0.0,
+            last_active_at: String::new(),
         });
         p_bucket.total_tokens += s.total_tokens;
         p_bucket.output_tokens += s.output_tokens;
         p_bucket.sessions += 1;
         p_bucket.estimated_cost_usd += s.estimated_cost_usd;
+        if s.last_at > p_bucket.last_active_at {
+            p_bucket.last_active_at = s.last_at.clone();
+        }
 
         for m in &s.model_aggs {
             let m_bucket = model_map.entry(m.family.clone()).or_insert(ModelUsage {
