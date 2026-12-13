@@ -93,6 +93,25 @@ pub struct HourAgg {
     pub steps: usize,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum AgentSource {
+    #[default]
+    Antigravity,
+    Claude,
+    Codex,
+}
+
+impl AgentSource {
+    pub fn label(self) -> &'static str {
+        match self {
+            AgentSource::Antigravity => "Antigravity",
+            AgentSource::Claude => "Claude",
+            AgentSource::Codex => "Codex",
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ParsedTranscript {
     pub mtime_ms: u128,
@@ -100,6 +119,7 @@ pub struct ParsedTranscript {
     pub last_at: String,
     pub first_at: String,
     pub first_user_prompt: String,
+    pub detected_workspace: String,
     pub primary_model: Option<String>,
     pub step_count: usize,
     pub input_tokens: u64,
@@ -124,6 +144,8 @@ pub struct ConversationMeta {
 pub struct RawSession {
     pub id: String,
     pub root_id: String,
+    pub source: AgentSource,
+    pub file_path: String,
     pub title: String,
     pub workspace: String,
     pub primary_model: Option<String>,
@@ -241,9 +263,20 @@ pub struct ModelUsage {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProjectUsage {
+    pub workspace: String,
+    pub total_tokens: u64,
+    pub output_tokens: u64,
+    pub sessions: usize,
+    pub estimated_cost_usd: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionItem {
     pub id: String,
     pub root_id: String,
+    #[serde(default)]
+    pub source: AgentSource,
     pub profile_id: String,
     pub title: String,
     pub workspace: String,
@@ -273,6 +306,8 @@ pub struct StatsPayload {
     pub cumulative: Vec<CumulativePoint>,
     pub hourly: Vec<HourlyPoint>,
     pub models: Vec<ModelUsage>,
+    #[serde(default)]
+    pub projects: Vec<ProjectUsage>,
     pub sessions: Vec<SessionItem>,
 }
 
@@ -315,6 +350,20 @@ pub fn antigravity_root() -> PathBuf {
 
 pub fn brain_dir() -> PathBuf {
     antigravity_root().join("brain")
+}
+
+pub fn claude_projects_dir() -> PathBuf {
+    dirs::home_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join(".claude")
+        .join("projects")
+}
+
+pub fn codex_sessions_dir() -> PathBuf {
+    dirs::home_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join(".codex")
+        .join("sessions")
 }
 
 pub fn summaries_db_path() -> PathBuf {
@@ -902,7 +951,19 @@ pub fn estimate_turn_cost_usd(
     output_tokens: u64,
 ) -> f64 {
     let m = model_name.unwrap_or("").to_lowercase();
-    let (in_rate, cache_rate, out_rate) = if m.contains("flash") || m.contains("worker") {
+    let (in_rate, cache_rate, out_rate) = if m.contains("opus") {
+        (15.0, 1.50, 75.0)
+    } else if m.contains("sonnet") {
+        (3.0, 0.30, 15.0)
+    } else if m.contains("haiku") {
+        (0.80, 0.08, 4.0)
+    } else if m.contains("o3-mini") || m.contains("o4-mini") || m.contains("gpt-5-mini") {
+        (1.10, 0.275, 4.40)
+    } else if m.contains("gpt-5") || m.contains("codex") || m.contains("o3") {
+        (1.25, 0.125, 10.0)
+    } else if m.contains("gpt-4o") {
+        (2.50, 1.25, 10.0)
+    } else if m.contains("flash") || m.contains("worker") {
         (0.15, 0.0375, 0.60)
     } else if m.contains("neon") || m.contains("orchestrator") {
         (2.50, 0.625, 15.0)
@@ -935,6 +996,211 @@ struct TranscriptLine<'a> {
     output_tokens: Option<u64>,
 }
 
+struct TranscriptAccum {
+    model_counts: HashMap<String, usize>,
+    daily_map: HashMap<String, SessionDayAgg>,
+    model_map: HashMap<String, SessionModelAgg>,
+    hourly_aggs: [HourAgg; 24],
+    input_tokens: u64,
+    cache_read_tokens: u64,
+    output_tokens: u64,
+    estimated_cost_usd: f64,
+    first_user_prompt: String,
+    detected_workspace: String,
+    first_at: Option<String>,
+    last_at: Option<String>,
+    step_count: usize,
+    mtime_iso: String,
+    mtime_date_key: Option<String>,
+    mtime_hour: Option<u32>,
+}
+
+impl TranscriptAccum {
+    fn new(mtime_st: SystemTime) -> Self {
+        let mtime_iso = system_time_to_iso(mtime_st);
+        let (mtime_date_key, mtime_hour) = to_local_date_key_and_hour(&mtime_iso);
+        Self {
+            model_counts: HashMap::new(),
+            daily_map: HashMap::new(),
+            model_map: HashMap::new(),
+            hourly_aggs: [HourAgg::default(); 24],
+            input_tokens: 0,
+            cache_read_tokens: 0,
+            output_tokens: 0,
+            estimated_cost_usd: 0.0,
+            first_user_prompt: String::new(),
+            detected_workspace: String::new(),
+            first_at: None,
+            last_at: None,
+            step_count: 0,
+            mtime_iso,
+            mtime_date_key,
+            mtime_hour,
+        }
+    }
+
+    fn record_timestamp(&mut self, ts: Option<&str>) {
+        if let Some(ca) = ts {
+            if self.first_at.as_deref().map_or(true, |f| ca < f) {
+                self.first_at = Some(ca.to_string());
+            }
+            if self.last_at.as_deref().map_or(true, |l| ca > l) {
+                self.last_at = Some(ca.to_string());
+            }
+        }
+    }
+
+    fn record_prompt_text(&mut self, text: &str) {
+        if !self.first_user_prompt.is_empty() {
+            return;
+        }
+        let cleaned: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !cleaned.is_empty() {
+            let mut chars = cleaned.chars();
+            let truncated: String = chars.by_ref().take(72).collect();
+            self.first_user_prompt = if chars.next().is_some() {
+                format!("{truncated}…")
+            } else {
+                truncated
+            };
+        }
+    }
+
+    fn record_turn(
+        &mut self,
+        ts: Option<&str>,
+        model: Option<&str>,
+        in_tok: u64,
+        cache_tok: u64,
+        out_tok: u64,
+    ) {
+        let total_tok = in_tok + cache_tok + out_tok;
+        if total_tok == 0 {
+            return;
+        }
+        self.input_tokens += in_tok;
+        self.cache_read_tokens += cache_tok;
+        self.output_tokens += out_tok;
+
+        let model_opt = model.map(str::trim).filter(|s| !s.is_empty());
+        if let Some(m) = model_opt {
+            *self.model_counts.entry(m.to_string()).or_insert(0) += 1;
+        }
+
+        let turn_cost = estimate_turn_cost_usd(model_opt, in_tok, cache_tok, out_tok);
+        self.estimated_cost_usd += turn_cost;
+
+        let family = normalize_model_family(model_opt);
+        let m_entry = self
+            .model_map
+            .entry(family.clone())
+            .or_insert(SessionModelAgg {
+                family,
+                total_tokens: 0,
+                output_tokens: 0,
+                input_tokens: 0,
+                cache_read_tokens: 0,
+                turns: 0,
+                estimated_cost_usd: 0.0,
+            });
+        m_entry.total_tokens += total_tok;
+        m_entry.output_tokens += out_tok;
+        m_entry.input_tokens += in_tok;
+        m_entry.cache_read_tokens += cache_tok;
+        m_entry.turns += 1;
+        m_entry.estimated_cost_usd += turn_cost;
+
+        let ca_str = ts.unwrap_or(&self.mtime_iso);
+        let (dk, hr) = to_local_date_key_and_hour(ca_str);
+        if let Some(h) = hr.or(self.mtime_hour) {
+            if let Some(slot) = self.hourly_aggs.get_mut(h as usize) {
+                slot.total_tokens += total_tok;
+                slot.output_tokens += out_tok;
+                slot.steps += 1;
+            }
+        }
+        if let Some(date_key) = dk.or_else(|| self.mtime_date_key.clone()) {
+            let d_entry = self
+                .daily_map
+                .entry(date_key.clone())
+                .or_insert(SessionDayAgg {
+                    date_key,
+                    total_tokens: 0,
+                    input_tokens: 0,
+                    cache_read_tokens: 0,
+                    output_tokens: 0,
+                    steps: 0,
+                });
+            d_entry.total_tokens += total_tok;
+            d_entry.input_tokens += in_tok;
+            d_entry.cache_read_tokens += cache_tok;
+            d_entry.output_tokens += out_tok;
+            d_entry.steps += 1;
+        }
+    }
+
+    fn finish(self, meta: &fs::Metadata, mtime_ms: u128, size: u64) -> ParsedTranscript {
+        let primary_model = self
+            .model_counts
+            .into_iter()
+            .max_by_key(|(_, count)| *count)
+            .map(|(m, _)| m);
+        let first_at_final = self.first_at.unwrap_or_else(|| {
+            meta.created()
+                .map(system_time_to_iso)
+                .unwrap_or_else(|_| self.mtime_iso.clone())
+        });
+        let last_at_final = self.last_at.unwrap_or(self.mtime_iso);
+
+        ParsedTranscript {
+            mtime_ms,
+            size,
+            last_at: last_at_final,
+            first_at: first_at_final,
+            first_user_prompt: self.first_user_prompt,
+            detected_workspace: self.detected_workspace,
+            primary_model,
+            step_count: self.step_count,
+            input_tokens: self.input_tokens,
+            cache_read_tokens: self.cache_read_tokens,
+            output_tokens: self.output_tokens,
+            total_tokens: self.input_tokens + self.cache_read_tokens + self.output_tokens,
+            estimated_cost_usd: self.estimated_cost_usd,
+            daily_aggs: self.daily_map.into_values().collect(),
+            hourly_aggs: self.hourly_aggs,
+            model_aggs: self.model_map.into_values().collect(),
+        }
+    }
+}
+
+fn workspace_basename(raw_path: &str) -> String {
+    let trimmed = raw_path.trim().trim_end_matches(['/', '\\']);
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    Path::new(trimmed)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| trimmed.to_string())
+}
+
+fn extract_text_from_value(val: &serde_json::Value) -> String {
+    if let Some(s) = val.as_str() {
+        return s.to_string();
+    }
+    if let Some(arr) = val.as_array() {
+        for item in arr {
+            if let Some(t) = item.get("text").and_then(|v| v.as_str()) {
+                if !t.trim().is_empty() {
+                    return t.to_string();
+                }
+            }
+        }
+    }
+    String::new()
+}
+
 fn parse_transcript_file(
     session_id: &str,
     file_path: &Path,
@@ -954,22 +1220,7 @@ fn parse_transcript_file(
     let file = File::open(file_path).ok()?;
     let mut reader = BufReader::with_capacity(16 * 1024, file);
     let mut line_buf = String::with_capacity(1024);
-
-    let mut model_counts: HashMap<String, usize> = HashMap::new();
-    let mut daily_map: HashMap<String, SessionDayAgg> = HashMap::new();
-    let mut model_map: HashMap<String, SessionModelAgg> = HashMap::new();
-    let mut hourly_aggs = [HourAgg::default(); 24];
-    let mut input_tokens = 0u64;
-    let mut cache_read_tokens = 0u64;
-    let mut output_tokens = 0u64;
-    let mut estimated_cost_usd = 0.0f64;
-    let mut first_user_prompt = String::new();
-    let mut first_at: Option<String> = None;
-    let mut last_at: Option<String> = None;
-    let mut step_count = 0usize;
-
-    let mtime_iso = system_time_to_iso(mtime_st);
-    let (mtime_date_key, mtime_hour) = to_local_date_key_and_hour(&mtime_iso);
+    let mut acc = TranscriptAccum::new(mtime_st);
 
     loop {
         line_buf.clear();
@@ -986,134 +1237,262 @@ fn parse_transcript_file(
         let Ok(obj) = serde_json::from_str::<TranscriptLine>(trimmed) else {
             continue;
         };
-        step_count += 1;
+        acc.step_count += 1;
+        acc.record_timestamp(obj.created_at);
 
-        if let Some(ca) = obj.created_at {
-            if first_at.as_deref().map_or(true, |f| ca < f) {
-                first_at = Some(ca.to_string());
-            }
-            if last_at.as_deref().map_or(true, |l| ca > l) {
-                last_at = Some(ca.to_string());
-            }
-        }
-
-        if first_user_prompt.is_empty() && obj.kind == Some("USER_INPUT") {
+        if obj.kind == Some("USER_INPUT") {
             if let Some(content) = obj.content.as_ref().and_then(|v| v.as_str()) {
-                let cleaned: String = content.split_whitespace().collect::<Vec<_>>().join(" ");
-                if !cleaned.is_empty() {
-                    let mut chars = cleaned.chars();
-                    let truncated: String = chars.by_ref().take(72).collect();
-                    first_user_prompt = if chars.next().is_some() {
-                        format!("{truncated}…")
-                    } else {
-                        truncated
-                    };
-                }
+                acc.record_prompt_text(content);
             }
         }
 
-        let in_tok = obj.input_tokens.unwrap_or(0);
-        let cache_tok = obj.cache_read_tokens.unwrap_or(0);
-        let out_tok = obj.output_tokens.unwrap_or(0);
-        let total_tok = in_tok + cache_tok + out_tok;
-
-        if total_tok > 0 {
-            input_tokens += in_tok;
-            cache_read_tokens += cache_tok;
-            output_tokens += out_tok;
-
-            let model_opt = obj.model.map(str::trim).filter(|s| !s.is_empty());
-            if let Some(m) = model_opt {
-                *model_counts.entry(m.to_string()).or_insert(0) += 1;
-            }
-
-            let turn_cost = estimate_turn_cost_usd(model_opt, in_tok, cache_tok, out_tok);
-            estimated_cost_usd += turn_cost;
-
-            let family = normalize_model_family(model_opt);
-            let m_entry = model_map.entry(family.clone()).or_insert(SessionModelAgg {
-                family,
-                total_tokens: 0,
-                output_tokens: 0,
-                input_tokens: 0,
-                cache_read_tokens: 0,
-                turns: 0,
-                estimated_cost_usd: 0.0,
-            });
-            m_entry.total_tokens += total_tok;
-            m_entry.output_tokens += out_tok;
-            m_entry.input_tokens += in_tok;
-            m_entry.cache_read_tokens += cache_tok;
-            m_entry.turns += 1;
-            m_entry.estimated_cost_usd += turn_cost;
-
-            let ca_str = obj.created_at.unwrap_or(&mtime_iso);
-            let (dk, hr) = to_local_date_key_and_hour(ca_str);
-            if let Some(h) = hr.or(mtime_hour) {
-                if let Some(slot) = hourly_aggs.get_mut(h as usize) {
-                    slot.total_tokens += total_tok;
-                    slot.output_tokens += out_tok;
-                    slot.steps += 1;
-                }
-            }
-            if let Some(date_key) = dk.or_else(|| mtime_date_key.clone()) {
-                let d_entry = daily_map.entry(date_key.clone()).or_insert(SessionDayAgg {
-                    date_key,
-                    total_tokens: 0,
-                    input_tokens: 0,
-                    cache_read_tokens: 0,
-                    output_tokens: 0,
-                    steps: 0,
-                });
-                d_entry.total_tokens += total_tok;
-                d_entry.input_tokens += in_tok;
-                d_entry.cache_read_tokens += cache_tok;
-                d_entry.output_tokens += out_tok;
-                d_entry.steps += 1;
-            }
-        }
+        acc.record_turn(
+            obj.created_at,
+            obj.model,
+            obj.input_tokens.unwrap_or(0),
+            obj.cache_read_tokens.unwrap_or(0),
+            obj.output_tokens.unwrap_or(0),
+        );
     }
 
-    let primary_model = model_counts
-        .into_iter()
-        .max_by_key(|(_, count)| *count)
-        .map(|(m, _)| m);
-
-    let first_at_final = first_at.unwrap_or_else(|| {
-        meta.created()
-            .map(system_time_to_iso)
-            .unwrap_or_else(|_| mtime_iso.clone())
-    });
-    let last_at_final = last_at.unwrap_or(mtime_iso);
-
-    let parsed = ParsedTranscript {
-        mtime_ms,
-        size,
-        last_at: last_at_final,
-        first_at: first_at_final,
-        first_user_prompt,
-        primary_model,
-        step_count,
-        input_tokens,
-        cache_read_tokens,
-        output_tokens,
-        total_tokens: input_tokens + cache_read_tokens + output_tokens,
-        estimated_cost_usd,
-        daily_aggs: daily_map.into_values().collect(),
-        hourly_aggs,
-        model_aggs: model_map.into_values().collect(),
-    };
-
+    let parsed = acc.finish(&meta, mtime_ms, size);
     cache.insert(session_id.to_string(), parsed.clone());
     Some(parsed)
 }
 
-fn load_session_events_from_disk(session_id: &str) -> Vec<TokenEvent> {
-    let file_path = brain_dir()
-        .join(session_id)
-        .join(".system_generated")
-        .join("logs")
-        .join("transcript.jsonl");
+fn parse_claude_session_file(
+    cache_key: &str,
+    file_path: &Path,
+    fallback_workspace: &str,
+    cache: &mut HashMap<String, ParsedTranscript>,
+) -> Option<ParsedTranscript> {
+    let meta = fs::metadata(file_path).ok()?;
+    let mtime_st = meta.modified().unwrap_or(UNIX_EPOCH);
+    let mtime_ms = system_time_to_millis(mtime_st);
+    let size = meta.len();
+
+    if let Some(cached) = cache.get(cache_key) {
+        if cached.mtime_ms == mtime_ms && cached.size == size {
+            return Some(cached.clone());
+        }
+    }
+
+    let file = File::open(file_path).ok()?;
+    let mut reader = BufReader::with_capacity(16 * 1024, file);
+    let mut line_buf = String::with_capacity(1024);
+    let mut acc = TranscriptAccum::new(mtime_st);
+    acc.detected_workspace = fallback_workspace.to_string();
+
+    loop {
+        line_buf.clear();
+        let Ok(n) = reader.read_line(&mut line_buf) else {
+            break;
+        };
+        if n == 0 {
+            break;
+        }
+        let trimmed = line_buf.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) else {
+            continue;
+        };
+        let kind = val.get("type").and_then(|v| v.as_str()).unwrap_or("");
+        let ts = val.get("timestamp").and_then(|v| v.as_str());
+        acc.record_timestamp(ts);
+
+        if let Some(cwd) = val.get("cwd").and_then(|v| v.as_str()) {
+            let b = workspace_basename(cwd);
+            if !b.is_empty() {
+                acc.detected_workspace = b;
+            }
+        }
+
+        if kind == "user" {
+            acc.step_count += 1;
+            if let Some(content) = val.get("message").and_then(|m| m.get("content")) {
+                let txt = extract_text_from_value(content);
+                acc.record_prompt_text(&txt);
+            }
+        } else if kind == "assistant" {
+            acc.step_count += 1;
+            if let Some(msg) = val.get("message") {
+                let model = msg.get("model").and_then(|v| v.as_str());
+                if let Some(usage) = msg.get("usage") {
+                    let in_tok = usage
+                        .get("input_tokens")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(0)
+                        + usage
+                            .get("cache_creation_input_tokens")
+                            .and_then(|v| v.as_u64())
+                            .unwrap_or(0);
+                    let cache_tok = usage
+                        .get("cache_read_input_tokens")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(0);
+                    let out_tok = usage
+                        .get("output_tokens")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(0);
+                    acc.record_turn(ts, model, in_tok, cache_tok, out_tok);
+                }
+            }
+        }
+    }
+
+    if acc.step_count == 0 && acc.input_tokens + acc.cache_read_tokens + acc.output_tokens == 0 {
+        return None;
+    }
+    let parsed = acc.finish(&meta, mtime_ms, size);
+    cache.insert(cache_key.to_string(), parsed.clone());
+    Some(parsed)
+}
+
+fn parse_codex_session_file(
+    cache_key: &str,
+    file_path: &Path,
+    cache: &mut HashMap<String, ParsedTranscript>,
+) -> Option<ParsedTranscript> {
+    let meta = fs::metadata(file_path).ok()?;
+    let mtime_st = meta.modified().unwrap_or(UNIX_EPOCH);
+    let mtime_ms = system_time_to_millis(mtime_st);
+    let size = meta.len();
+
+    if let Some(cached) = cache.get(cache_key) {
+        if cached.mtime_ms == mtime_ms && cached.size == size {
+            return Some(cached.clone());
+        }
+    }
+
+    let file = File::open(file_path).ok()?;
+    let mut reader = BufReader::with_capacity(16 * 1024, file);
+    let mut line_buf = String::with_capacity(1024);
+    let mut acc = TranscriptAccum::new(mtime_st);
+    let mut current_model: Option<String> = None;
+    let mut prev_total_in = 0u64;
+    let mut prev_total_cache = 0u64;
+    let mut prev_total_out = 0u64;
+
+    loop {
+        line_buf.clear();
+        let Ok(n) = reader.read_line(&mut line_buf) else {
+            break;
+        };
+        if n == 0 {
+            break;
+        }
+        let trimmed = line_buf.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) else {
+            continue;
+        };
+        let kind = val.get("type").and_then(|v| v.as_str()).unwrap_or("");
+        let ts = val.get("timestamp").and_then(|v| v.as_str());
+        acc.record_timestamp(ts);
+        let payload = val.get("payload");
+
+        if kind == "session_meta" || kind == "turn_context" {
+            if let Some(p) = payload {
+                if acc.detected_workspace.is_empty() {
+                    if let Some(cwd) = p.get("cwd").and_then(|v| v.as_str()) {
+                        acc.detected_workspace = workspace_basename(cwd);
+                    }
+                }
+                if let Some(m) = p.get("model").and_then(|v| v.as_str()) {
+                    if !m.trim().is_empty() {
+                        current_model = Some(m.trim().to_string());
+                    }
+                }
+            }
+        } else if kind == "response_item" {
+            if let Some(p) = payload {
+                if p.get("role").and_then(|v| v.as_str()) == Some("user") {
+                    acc.step_count += 1;
+                    if let Some(content) = p.get("content") {
+                        acc.record_prompt_text(&extract_text_from_value(content));
+                    }
+                }
+            }
+        } else if kind == "event_msg" {
+            if let Some(p) = payload {
+                let ptype = p.get("type").and_then(|v| v.as_str()).unwrap_or("");
+                if ptype == "user_message" {
+                    acc.step_count += 1;
+                    if let Some(msg) = p.get("message").and_then(|v| v.as_str()) {
+                        acc.record_prompt_text(msg);
+                    }
+                } else if ptype == "token_count" {
+                    acc.step_count += 1;
+                    if let Some(info) = p.get("info") {
+                        let (in_tok, cache_tok, out_tok) = if let Some(last) =
+                            info.get("last_token_usage")
+                        {
+                            let raw_in = last
+                                .get("input_tokens")
+                                .and_then(|v| v.as_u64())
+                                .unwrap_or(0);
+                            let cached = last
+                                .get("cached_input_tokens")
+                                .and_then(|v| v.as_u64())
+                                .unwrap_or(0);
+                            let out = last
+                                .get("output_tokens")
+                                .and_then(|v| v.as_u64())
+                                .unwrap_or(0);
+                            (raw_in.saturating_sub(cached), cached, out)
+                        } else if let Some(tot) = info.get("total_token_usage") {
+                            let raw_in = tot
+                                .get("input_tokens")
+                                .and_then(|v| v.as_u64())
+                                .unwrap_or(0);
+                            let cached = tot
+                                .get("cached_input_tokens")
+                                .and_then(|v| v.as_u64())
+                                .unwrap_or(0);
+                            let out = tot
+                                .get("output_tokens")
+                                .and_then(|v| v.as_u64())
+                                .unwrap_or(0);
+                            let fresh = raw_in.saturating_sub(cached);
+                            let d_in = fresh.saturating_sub(prev_total_in);
+                            let d_cache = cached.saturating_sub(prev_total_cache);
+                            let d_out = out.saturating_sub(prev_total_out);
+                            prev_total_in = fresh;
+                            prev_total_cache = cached;
+                            prev_total_out = out;
+                            (d_in, d_cache, d_out)
+                        } else {
+                            (0, 0, 0)
+                        };
+                        acc.record_turn(ts, current_model.as_deref(), in_tok, cache_tok, out_tok);
+                    }
+                }
+            }
+        }
+    }
+
+    if acc.step_count == 0 && acc.input_tokens + acc.cache_read_tokens + acc.output_tokens == 0 {
+        return None;
+    }
+    let parsed = acc.finish(&meta, mtime_ms, size);
+    cache.insert(cache_key.to_string(), parsed.clone());
+    Some(parsed)
+}
+
+fn load_session_events_from_disk(session: &RawSession) -> Vec<TokenEvent> {
+    let file_path = if !session.file_path.is_empty() {
+        PathBuf::from(&session.file_path)
+    } else {
+        brain_dir()
+            .join(&session.id)
+            .join(".system_generated")
+            .join("logs")
+            .join("transcript.jsonl")
+    };
     let Ok(meta) = fs::metadata(&file_path) else {
         return Vec::new();
     };
@@ -1126,6 +1505,7 @@ fn load_session_events_from_disk(session_id: &str) -> Vec<TokenEvent> {
     let mut line_buf = String::with_capacity(1024);
     let mut events = Vec::new();
     let mut idx = 0usize;
+    let mut codex_model: Option<String> = None;
 
     loop {
         line_buf.clear();
@@ -1140,32 +1520,134 @@ fn load_session_events_from_disk(session_id: &str) -> Vec<TokenEvent> {
             idx += 1;
             continue;
         }
-        if let Ok(obj) = serde_json::from_str::<TranscriptLine>(trimmed) {
-            let in_tok = obj.input_tokens.unwrap_or(0);
-            let cache_tok = obj.cache_read_tokens.unwrap_or(0);
-            let out_tok = obj.output_tokens.unwrap_or(0);
-            let total_tok = in_tok + cache_tok + out_tok;
-            if total_tok > 0 {
-                let ca_str = obj
-                    .created_at
-                    .map(|s| s.to_string())
-                    .unwrap_or_else(|| mtime_iso.clone());
-                let (dk, hr) = to_local_date_key_and_hour(&ca_str);
-                events.push(TokenEvent {
-                    step_index: obj.step_index.map(|v| v as usize).unwrap_or(idx),
-                    created_at: ca_str,
-                    date_key: dk.or_else(|| mtime_date_key.clone()),
-                    hour: hr.or(mtime_hour),
-                    model: obj
-                        .model
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(|s| s.to_string()),
-                    input_tokens: in_tok,
-                    cache_read_tokens: cache_tok,
-                    output_tokens: out_tok,
-                    total_tokens: total_tok,
-                });
+        match session.source {
+            AgentSource::Antigravity => {
+                if let Ok(obj) = serde_json::from_str::<TranscriptLine>(trimmed) {
+                    let in_tok = obj.input_tokens.unwrap_or(0);
+                    let cache_tok = obj.cache_read_tokens.unwrap_or(0);
+                    let out_tok = obj.output_tokens.unwrap_or(0);
+                    let total_tok = in_tok + cache_tok + out_tok;
+                    if total_tok > 0 {
+                        let ca_str = obj
+                            .created_at
+                            .map(|s| s.to_string())
+                            .unwrap_or_else(|| mtime_iso.clone());
+                        let (dk, hr) = to_local_date_key_and_hour(&ca_str);
+                        events.push(TokenEvent {
+                            step_index: obj.step_index.map(|v| v as usize).unwrap_or(idx),
+                            created_at: ca_str,
+                            date_key: dk.or_else(|| mtime_date_key.clone()),
+                            hour: hr.or(mtime_hour),
+                            model: obj
+                                .model
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(|s| s.to_string()),
+                            input_tokens: in_tok,
+                            cache_read_tokens: cache_tok,
+                            output_tokens: out_tok,
+                            total_tokens: total_tok,
+                        });
+                    }
+                }
+            }
+            AgentSource::Claude => {
+                if let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) {
+                    if val.get("type").and_then(|v| v.as_str()) == Some("assistant") {
+                        if let Some(msg) = val.get("message") {
+                            if let Some(usage) = msg.get("usage") {
+                                let in_tok = usage
+                                    .get("input_tokens")
+                                    .and_then(|v| v.as_u64())
+                                    .unwrap_or(0)
+                                    + usage
+                                        .get("cache_creation_input_tokens")
+                                        .and_then(|v| v.as_u64())
+                                        .unwrap_or(0);
+                                let cache_tok = usage
+                                    .get("cache_read_input_tokens")
+                                    .and_then(|v| v.as_u64())
+                                    .unwrap_or(0);
+                                let out_tok = usage
+                                    .get("output_tokens")
+                                    .and_then(|v| v.as_u64())
+                                    .unwrap_or(0);
+                                let total_tok = in_tok + cache_tok + out_tok;
+                                if total_tok > 0 {
+                                    let ca_str = val
+                                        .get("timestamp")
+                                        .and_then(|v| v.as_str())
+                                        .map(|s| s.to_string())
+                                        .unwrap_or_else(|| mtime_iso.clone());
+                                    let (dk, hr) = to_local_date_key_and_hour(&ca_str);
+                                    events.push(TokenEvent {
+                                        step_index: idx,
+                                        created_at: ca_str,
+                                        date_key: dk.or_else(|| mtime_date_key.clone()),
+                                        hour: hr.or(mtime_hour),
+                                        model: msg
+                                            .get("model")
+                                            .and_then(|v| v.as_str())
+                                            .map(|s| s.to_string()),
+                                        input_tokens: in_tok,
+                                        cache_read_tokens: cache_tok,
+                                        output_tokens: out_tok,
+                                        total_tokens: total_tok,
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            AgentSource::Codex => {
+                if let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) {
+                    let kind = val.get("type").and_then(|v| v.as_str()).unwrap_or("");
+                    if (kind == "session_meta" || kind == "turn_context")
+                        && val
+                            .get("payload")
+                            .and_then(|p| p.get("model"))
+                            .and_then(|v| v.as_str())
+                            .is_some()
+                    {
+                        codex_model = val
+                            .get("payload")
+                            .and_then(|p| p.get("model"))
+                            .and_then(|v| v.as_str())
+                            .map(|s| s.to_string());
+                    } else if kind == "event_msg" {
+                        if let Some(p) = val.get("payload") {
+                            if p.get("type").and_then(|v| v.as_str()) == Some("token_count") {
+                                if let Some(last) = p.get("info").and_then(|i| i.get("last_token_usage")) {
+                                    let raw_in = last.get("input_tokens").and_then(|v| v.as_u64()).unwrap_or(0);
+                                    let cache_tok = last.get("cached_input_tokens").and_then(|v| v.as_u64()).unwrap_or(0);
+                                    let in_tok = raw_in.saturating_sub(cache_tok);
+                                    let out_tok = last.get("output_tokens").and_then(|v| v.as_u64()).unwrap_or(0);
+                                    let total_tok = in_tok + cache_tok + out_tok;
+                                    if total_tok > 0 {
+                                        let ca_str = val
+                                            .get("timestamp")
+                                            .and_then(|v| v.as_str())
+                                            .map(|s| s.to_string())
+                                            .unwrap_or_else(|| mtime_iso.clone());
+                                        let (dk, hr) = to_local_date_key_and_hour(&ca_str);
+                                        events.push(TokenEvent {
+                                            step_index: idx,
+                                            created_at: ca_str,
+                                            date_key: dk.or_else(|| mtime_date_key.clone()),
+                                            hour: hr.or(mtime_hour),
+                                            model: codex_model.clone(),
+                                            input_tokens: in_tok,
+                                            cache_read_tokens: cache_tok,
+                                            output_tokens: out_tok,
+                                            total_tokens: total_tok,
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
         idx += 1;
@@ -1211,6 +1693,23 @@ pub fn get_effective_profile_id(
         }
     }
     "main".to_string()
+}
+
+fn collect_jsonl_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        let p = entry.path();
+        if ft.is_dir() {
+            collect_jsonl_files(&p, out);
+        } else if ft.is_file() && p.extension().and_then(|e| e.to_str()) == Some("jsonl") {
+            out.push(p);
+        }
+    }
 }
 
 pub fn scan_raw_sessions(cache: &mut HashMap<String, ParsedTranscript>) -> RawScan {
@@ -1261,10 +1760,124 @@ pub fn scan_raw_sessions(cache: &mut HashMap<String, ParsedTranscript>) -> RawSc
             raw_sessions.push(RawSession {
                 id: session_id,
                 root_id,
+                source: AgentSource::Antigravity,
+                file_path: transcript_path.to_string_lossy().to_string(),
                 title,
                 workspace: meta.map(|m| m.workspace.clone()).unwrap_or_default(),
                 primary_model: parsed.primary_model,
                 is_subagent: meta.map(|m| m.is_subagent).unwrap_or(false),
+                mtime_ms: parsed.mtime_ms,
+                last_at: parsed.last_at,
+                first_at: parsed.first_at,
+                step_count: parsed.step_count,
+                input_tokens: parsed.input_tokens,
+                cache_read_tokens: parsed.cache_read_tokens,
+                output_tokens: parsed.output_tokens,
+                total_tokens: parsed.total_tokens,
+                estimated_cost_usd: parsed.estimated_cost_usd,
+                daily_aggs: parsed.daily_aggs,
+                hourly_aggs: parsed.hourly_aggs,
+                model_aggs: parsed.model_aggs,
+            });
+        }
+    }
+
+    // Scan Claude Code sessions (~/.claude/projects/<proj>/*.jsonl)
+    let cdir = claude_projects_dir();
+    if cdir.exists() {
+        let mut claude_files = Vec::new();
+        collect_jsonl_files(&cdir, &mut claude_files);
+        for fpath in claude_files {
+            let stem = fpath
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("session");
+            let proj_folder = fpath
+                .parent()
+                .and_then(|p| p.file_name())
+                .and_then(|s| s.to_str())
+                .unwrap_or("");
+            let fallback_ws = proj_folder
+                .rsplit('-')
+                .next()
+                .filter(|s| !s.is_empty())
+                .unwrap_or(proj_folder)
+                .to_string();
+            let sid = format!("claude:{stem}");
+            if !seen_ids.insert(sid.clone()) {
+                continue;
+            }
+            let Some(parsed) = parse_claude_session_file(&sid, &fpath, &fallback_ws, cache) else {
+                continue;
+            };
+            let title = if !parsed.first_user_prompt.is_empty() {
+                parsed.first_user_prompt.clone()
+            } else {
+                let short: String = stem.chars().take(8).collect();
+                format!("Claude {short}")
+            };
+            let ws = if parsed.detected_workspace.is_empty() {
+                fallback_ws
+            } else {
+                parsed.detected_workspace.clone()
+            };
+            raw_sessions.push(RawSession {
+                id: sid.clone(),
+                root_id: sid,
+                source: AgentSource::Claude,
+                file_path: fpath.to_string_lossy().to_string(),
+                title,
+                workspace: ws,
+                primary_model: parsed.primary_model,
+                is_subagent: false,
+                mtime_ms: parsed.mtime_ms,
+                last_at: parsed.last_at,
+                first_at: parsed.first_at,
+                step_count: parsed.step_count,
+                input_tokens: parsed.input_tokens,
+                cache_read_tokens: parsed.cache_read_tokens,
+                output_tokens: parsed.output_tokens,
+                total_tokens: parsed.total_tokens,
+                estimated_cost_usd: parsed.estimated_cost_usd,
+                daily_aggs: parsed.daily_aggs,
+                hourly_aggs: parsed.hourly_aggs,
+                model_aggs: parsed.model_aggs,
+            });
+        }
+    }
+
+    // Scan OpenAI Codex CLI sessions (~/.codex/sessions/YYYY/MM/DD/*.jsonl)
+    let xdir = codex_sessions_dir();
+    if xdir.exists() {
+        let mut codex_files = Vec::new();
+        collect_jsonl_files(&xdir, &mut codex_files);
+        for fpath in codex_files {
+            let stem = fpath
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("session");
+            let sid = format!("codex:{stem}");
+            if !seen_ids.insert(sid.clone()) {
+                continue;
+            }
+            let Some(parsed) = parse_codex_session_file(&sid, &fpath, cache) else {
+                continue;
+            };
+            let title = if !parsed.first_user_prompt.is_empty() {
+                parsed.first_user_prompt.clone()
+            } else {
+                let short: String = stem.chars().take(8).collect();
+                format!("Codex {short}")
+            };
+            raw_sessions.push(RawSession {
+                id: sid.clone(),
+                root_id: sid,
+                source: AgentSource::Codex,
+                file_path: fpath.to_string_lossy().to_string(),
+                title,
+                workspace: parsed.detected_workspace.clone(),
+                primary_model: parsed.primary_model,
+                is_subagent: false,
                 mtime_ms: parsed.mtime_ms,
                 last_at: parsed.last_at,
                 first_at: parsed.first_at,
@@ -1517,6 +2130,7 @@ pub fn build_stats_for_profile(
 
     let mut daily_map: HashMap<String, DayBucket> = HashMap::new();
     let mut model_map: HashMap<String, ModelUsage> = HashMap::new();
+    let mut project_map: HashMap<String, ProjectUsage> = HashMap::new();
     let mut hourly: Vec<HourlyPoint> = (0..24)
         .map(|hour| HourlyPoint {
             hour,
@@ -1547,6 +2161,23 @@ pub fn build_stats_for_profile(
         output_tokens += s.output_tokens;
         total_steps += s.step_count;
         estimated_cost_usd += s.estimated_cost_usd;
+
+        let proj_key = if s.workspace.trim().is_empty() {
+            "Unassigned".to_string()
+        } else {
+            s.workspace.trim().to_string()
+        };
+        let p_bucket = project_map.entry(proj_key.clone()).or_insert(ProjectUsage {
+            workspace: proj_key,
+            total_tokens: 0,
+            output_tokens: 0,
+            sessions: 0,
+            estimated_cost_usd: 0.0,
+        });
+        p_bucket.total_tokens += s.total_tokens;
+        p_bucket.output_tokens += s.output_tokens;
+        p_bucket.sessions += 1;
+        p_bucket.estimated_cost_usd += s.estimated_cost_usd;
 
         for m in &s.model_aggs {
             let m_bucket = model_map.entry(m.family.clone()).or_insert(ModelUsage {
@@ -1595,6 +2226,7 @@ pub fn build_stats_for_profile(
         sessions.push(SessionItem {
             id: s.id.clone(),
             root_id: s.root_id.clone(),
+            source: s.source,
             profile_id: owner_id,
             title: s.title.clone(),
             workspace: s.workspace.clone(),
@@ -1669,6 +2301,20 @@ pub fn build_stats_for_profile(
     let weekly = build_weekly_series(&daily);
     let monthly = build_monthly_series(&daily_map, today);
     let cumulative = build_cumulative_series(&daily_map, &daily);
+
+    let mut projects: Vec<ProjectUsage> = project_map
+        .into_values()
+        .map(|mut p| {
+            p.estimated_cost_usd = (p.estimated_cost_usd * 100.0).round() / 100.0;
+            p
+        })
+        .collect();
+    projects.sort_by(|a, b| {
+        b.estimated_cost_usd
+            .partial_cmp(&a.estimated_cost_usd)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| b.total_tokens.cmp(&a.total_tokens))
+    });
 
     let mut models: Vec<ModelUsage> = model_map
         .into_values()
@@ -1755,6 +2401,7 @@ pub fn build_stats_for_profile(
         cumulative,
         hourly,
         models,
+        projects,
         sessions,
     }
 }
@@ -1775,7 +2422,7 @@ pub fn get_session_detail(session_id: &str, scan: &RawScan, store: &ProfileStore
         cache_read_tokens: s.cache_read_tokens,
         output_tokens: s.output_tokens,
         total_tokens: s.total_tokens,
-        events: load_session_events_from_disk(&s.id),
+        events: load_session_events_from_disk(s),
     })
 }
 
@@ -1810,8 +2457,56 @@ mod tests {
         assert_eq!(stats.monthly.len(), 12);
         assert_eq!(stats.hourly.len(), 24);
         assert!(!stats.models.is_empty());
+        assert!(!stats.projects.is_empty());
         for w in stats.models.windows(2) {
             assert!(w[0].estimated_cost_usd >= w[1].estimated_cost_usd);
         }
+        for w in stats.projects.windows(2) {
+            assert!(w[0].estimated_cost_usd >= w[1].estimated_cost_usd);
+        }
+    }
+
+    #[test]
+    fn parses_claude_and_codex_sample_logs() {
+        let tmp = std::env::temp_dir().join(format!("payload_test_{}", std::process::id()));
+        let _ = fs::create_dir_all(&tmp);
+
+        let claude_file = tmp.join("claude_sample.jsonl");
+        fs::write(
+            &claude_file,
+            concat!(
+                "{\"type\":\"user\",\"timestamp\":\"2026-12-10T10:00:00Z\",\"cwd\":\"C:\\\\dev\\\\MyApp\",\"message\":{\"role\":\"user\",\"content\":\"Fix bug\"}}\n",
+                "{\"type\":\"assistant\",\"timestamp\":\"2026-12-10T10:00:05Z\",\"cwd\":\"C:\\\\dev\\\\MyApp\",\"message\":{\"role\":\"assistant\",\"model\":\"claude-sonnet-4-5\",\"usage\":{\"input_tokens\":1000,\"cache_read_input_tokens\":5000,\"cache_creation_input_tokens\":200,\"output_tokens\":400}}}\n"
+            ),
+        )
+        .unwrap();
+        let mut cache = HashMap::new();
+        let claude = parse_claude_session_file("c1", &claude_file, "fallback", &mut cache).unwrap();
+        assert_eq!(claude.detected_workspace, "MyApp");
+        assert_eq!(claude.first_user_prompt, "Fix bug");
+        assert_eq!(claude.input_tokens, 1200);
+        assert_eq!(claude.cache_read_tokens, 5000);
+        assert_eq!(claude.output_tokens, 400);
+        assert!(claude.estimated_cost_usd > 0.0);
+
+        let codex_file = tmp.join("codex_sample.jsonl");
+        fs::write(
+            &codex_file,
+            concat!(
+                "{\"timestamp\":\"2026-12-10T11:00:00Z\",\"type\":\"session_meta\",\"payload\":{\"cwd\":\"C:\\\\dev\\\\CodexProj\",\"model\":\"gpt-5-codex\"}}\n",
+                "{\"timestamp\":\"2026-12-10T11:00:01Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"user_message\",\"message\":\"Refactor parser\"}}\n",
+                "{\"timestamp\":\"2026-12-10T11:00:08Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\",\"info\":{\"last_token_usage\":{\"input_tokens\":10000,\"cached_input_tokens\":8000,\"output_tokens\":500}}}}\n"
+            ),
+        )
+        .unwrap();
+        let codex = parse_codex_session_file("x1", &codex_file, &mut cache).unwrap();
+        assert_eq!(codex.detected_workspace, "CodexProj");
+        assert_eq!(codex.first_user_prompt, "Refactor parser");
+        assert_eq!(codex.input_tokens, 2000);
+        assert_eq!(codex.cache_read_tokens, 8000);
+        assert_eq!(codex.output_tokens, 500);
+        assert!(codex.estimated_cost_usd > 0.0);
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

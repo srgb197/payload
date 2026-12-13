@@ -6,8 +6,9 @@ mod ui;
 
 use charts::AppTheme;
 use data::{
-    brain_dir, build_stats_for_profile, load_snapshot_cache, load_store, save_snapshot_cache,
-    scan_raw_sessions, ParsedTranscript, RawScan, StatsPayload,
+    brain_dir, build_stats_for_profile, claude_projects_dir, codex_sessions_dir,
+    load_snapshot_cache, load_store, save_snapshot_cache, scan_raw_sessions, ParsedTranscript,
+    RawScan, StatsPayload,
 };
 use notify::{Config, Event, RecommendedWatcher, RecursiveMode, Watcher};
 use std::collections::HashMap;
@@ -102,10 +103,8 @@ fn spawn_watcher(
             move |res: Result<Event, notify::Error>| {
                 if let Ok(ev) = res {
                     let touches_transcript = ev.paths.iter().any(|p| {
-                        p.file_name()
-                            .and_then(|n| n.to_str())
-                            .map(|n| n == "transcript.jsonl")
-                            .unwrap_or(false)
+                        let fname = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                        fname == "transcript.jsonl" || fname.ends_with(".jsonl")
                     });
                     if touches_transcript || ev.paths.is_empty() {
                         *dirty_cb.lock().unwrap() = true;
@@ -118,6 +117,14 @@ fn spawn_watcher(
             let bdir = brain_dir();
             if bdir.exists() {
                 let _ = w.watch(&bdir, RecursiveMode::Recursive);
+            }
+            let cdir = claude_projects_dir();
+            if cdir.exists() {
+                let _ = w.watch(&cdir, RecursiveMode::Recursive);
+            }
+            let xdir = codex_sessions_dir();
+            if xdir.exists() {
+                let _ = w.watch(&xdir, RecursiveMode::Recursive);
             }
             _watcher = Some(w);
         }

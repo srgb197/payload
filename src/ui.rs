@@ -9,9 +9,9 @@ use crate::charts::{
 };
 use crate::data::{
     build_compare_result, build_stats_for_profile, compute_initials, get_session_detail,
-    load_store, normalize_handle, resolve_root_session_id, save_snapshot_cache, save_store,
-    scan_raw_sessions, short_model_label, CompareResult, ParsedTranscript, ProfileRecord, RawScan,
-    SessionDetail, StatsPayload,
+    load_store, normalize_handle, normalize_model_family, resolve_root_session_id,
+    save_snapshot_cache, save_store, scan_raw_sessions, short_model_label, AgentSource,
+    CompareResult, ParsedTranscript, ProfileRecord, RawScan, SessionDetail, StatsPayload,
 };
 use base64::Engine;
 use chrono::{DateTime, Local, Utc};
@@ -166,6 +166,9 @@ pub struct PayloadApp {
     pub session_filter: SessionFilter,
     pub filter_anim: f32,
     pub search_query: String,
+    pub selected_project: Option<String>,
+    pub selected_model: Option<String>,
+    pub source_filter: Option<AgentSource>,
     pub focus_search_next: bool,
     pub move_mode: bool,
     pub move_bar_anim: f32,
@@ -290,6 +293,9 @@ impl PayloadApp {
             session_filter: SessionFilter::All,
             filter_anim: 0.0,
             search_query: String::new(),
+            selected_project: None,
+            selected_model: None,
+            source_filter: None,
             focus_search_next: false,
             move_mode: false,
             move_bar_anim: 0.0,
@@ -1138,18 +1144,30 @@ impl eframe::App for PayloadApp {
                                         });
                                     });
                                     r_ui.add_space(12.0);
+                                    let mut clicked_model: Option<String> = None;
                                     for m in self.stats.models.iter().take(4) {
                                         let val = if self.output_only {
                                             m.output_tokens
                                         } else {
                                             m.total_tokens
                                         };
+                                        let is_mod_sel = self.selected_model.as_deref() == Some(m.model.as_str());
                                         let (row_rect, row_resp) = r_ui.allocate_exact_size(
                                             Vec2::new(r_ui.available_width(), 30.0),
-                                            Sense::hover(),
+                                            Sense::click(),
                                         );
+                                        if row_resp.hovered() {
+                                            r_ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                        }
                                         let mh = anim_hover(r_ui.ctx(), Id::new(("model_row_h", &m.model)), row_resp.hovered());
-                                        if mh > 0.01 {
+                                        if is_mod_sel {
+                                            r_ui.painter().rect(
+                                                row_rect,
+                                                Rounding::same(8.0),
+                                                Color32::from_rgba_unmultiplied(self.palette.l3.r(), self.palette.l3.g(), self.palette.l3.b(), 28),
+                                                Stroke::new(1.0, Color32::from_rgba_unmultiplied(self.palette.l4.r(), self.palette.l4.g(), self.palette.l4.b(), 120)),
+                                            );
+                                        } else if mh > 0.01 {
                                             r_ui.painter().rect_filled(
                                                 row_rect,
                                                 Rounding::same(8.0),
@@ -1165,7 +1183,7 @@ impl eframe::App for PayloadApp {
                                             RichText::new(&m.model)
                                                 .size(13.0)
                                                 .strong()
-                                                .color(TEXT_PRIMARY),
+                                                .color(if is_mod_sel { self.palette.l4 } else { TEXT_PRIMARY }),
                                         );
                                         row_ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                             ui.label(
@@ -1180,26 +1198,186 @@ impl eframe::App for PayloadApp {
                                                     .color(TEXT_SECONDARY),
                                             );
                                         });
+                                        if row_resp.clicked() {
+                                            clicked_model = Some(m.model.clone());
+                                        }
                                         if row_resp.hovered() {
                                             hovered_tip_key = Some((
                                                 format!("mod_{}", m.model),
                                                 row_rect,
-                                                format!("{} turns", format_exact_tokens(m.turns as u64)),
+                                                format!("{} turns · Click to filter chats", format_exact_tokens(m.turns as u64)),
                                             ));
                                         }
                                         r_ui.add_space(3.0);
                                     }
+                                    if let Some(cm) = clicked_model {
+                                        if self.selected_model.as_deref() == Some(cm.as_str()) {
+                                            self.selected_model = None;
+                                        } else {
+                                            self.selected_model = Some(cm);
+                                        }
+                                    }
                                 });
 
-                                ui.add_space(40.0);
+                                // Projects / Workspaces Breakdown Card (CodeBurn-style)
+                                if !self.stats.projects.is_empty() {
+                                    ui.add_space(16.0);
+                                    let shown_projects: Vec<_> = self.stats.projects.iter().take(5).cloned().collect();
+                                    let proj_card_h = 54.0 + shown_projects.len() as f32 * 36.0;
+                                    let (p_rect, p_resp) = ui.allocate_exact_size(Vec2::new(container_w, proj_card_h), Sense::hover());
+                                    let ph = anim_hover(ui.ctx(), Id::new("card_projects_hover"), p_resp.hovered());
+                                    let p_border = lerp_color(BORDER_COLOR, BORDER_HOVER, ph);
+                                    ui.painter().rect(
+                                        p_rect,
+                                        Rounding::same(14.0),
+                                        BG_COLOR,
+                                        Stroke::new(1.0, p_border),
+                                    );
+                                    let mut p_ui = ui.new_child(
+                                        egui::UiBuilder::new()
+                                            .max_rect(p_rect.shrink2(Vec2::new(18.0, 16.0)))
+                                            .layout(Layout::top_down(Align::LEFT)),
+                                    );
+                                    p_ui.horizontal(|ui| {
+                                        let pt = ui.label(
+                                            RichText::new("Projects")
+                                                .size(15.0)
+                                                .strong()
+                                                .color(TEXT_PRIMARY),
+                                        );
+                                        if pt.hovered() {
+                                            hovered_tip_key = Some((
+                                                "proj_hdr".into(),
+                                                pt.rect,
+                                                "Token & cost breakdown by workspace — click any project to filter chats".into(),
+                                            ));
+                                        }
+                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                            ui.label(
+                                                RichText::new(format!("{} workspaces", self.stats.projects.len()))
+                                                    .size(12.0)
+                                                    .color(TEXT_MUTED),
+                                            );
+                                        });
+                                    });
+                                    p_ui.add_space(10.0);
 
-                                // Antigravity Chats Header
+                                    let max_proj_val = shown_projects
+                                        .iter()
+                                        .map(|p| if self.output_only { p.output_tokens } else { p.total_tokens })
+                                        .max()
+                                        .unwrap_or(1)
+                                        .max(1);
+                                    let mut clicked_proj: Option<String> = None;
+
+                                    for proj in &shown_projects {
+                                        let pval = if self.output_only { proj.output_tokens } else { proj.total_tokens };
+                                        let is_sel = self.selected_project.as_deref() == Some(proj.workspace.as_str());
+                                        let (row_rect, row_resp) = p_ui.allocate_exact_size(
+                                            Vec2::new(p_ui.available_width(), 32.0),
+                                            Sense::click(),
+                                        );
+                                        if row_resp.hovered() {
+                                            p_ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                        }
+                                        let rh = anim_hover(p_ui.ctx(), Id::new(("proj_row_h", &proj.workspace)), row_resp.hovered());
+                                        if is_sel {
+                                            p_ui.painter().rect(
+                                                row_rect,
+                                                Rounding::same(8.0),
+                                                Color32::from_rgba_unmultiplied(self.palette.l3.r(), self.palette.l3.g(), self.palette.l3.b(), 28),
+                                                Stroke::new(1.0, Color32::from_rgba_unmultiplied(self.palette.l4.r(), self.palette.l4.g(), self.palette.l4.b(), 120)),
+                                            );
+                                        } else if rh > 0.01 {
+                                            p_ui.painter().rect_filled(
+                                                row_rect,
+                                                Rounding::same(8.0),
+                                                Color32::from_rgba_unmultiplied(16, 16, 20, (255.0 * rh) as u8),
+                                            );
+                                        }
+
+                                        // Subtle proportional bar along bottom of row
+                                        let frac = (pval as f64 / max_proj_val as f64) as f32;
+                                        let bar_w = (row_rect.width() - 16.0) * frac.clamp(0.02, 1.0);
+                                        let bar_r = Rect::from_min_size(
+                                            Pos2::new(row_rect.left() + 8.0, row_rect.bottom() - 3.0),
+                                            Vec2::new(bar_w, 2.0),
+                                        );
+                                        p_ui.painter().rect_filled(
+                                            bar_r,
+                                            Rounding::same(1.0),
+                                            Color32::from_rgba_unmultiplied(
+                                                self.palette.l3.r(),
+                                                self.palette.l3.g(),
+                                                self.palette.l3.b(),
+                                                if is_sel || rh > 0.2 { 210 } else { 115 },
+                                            ),
+                                        );
+
+                                        let mut row_ui = p_ui.new_child(
+                                            egui::UiBuilder::new()
+                                                .max_rect(row_rect.shrink2(Vec2::new(8.0, 2.0)))
+                                                .layout(Layout::left_to_right(Align::Center)),
+                                        );
+                                        row_ui.label(
+                                            RichText::new(truncate_chars(&proj.workspace, 32))
+                                                .size(13.0)
+                                                .strong()
+                                                .color(if is_sel { self.palette.l4 } else { TEXT_PRIMARY }),
+                                        );
+                                        row_ui.add_space(8.0);
+                                        row_ui.label(
+                                            RichText::new(format!(
+                                                "{} {}",
+                                                proj.sessions,
+                                                if proj.sessions == 1 { "chat" } else { "chats" }
+                                            ))
+                                            .size(11.5)
+                                            .color(TEXT_MUTED),
+                                        );
+                                        row_ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                            ui.label(
+                                                RichText::new(format_usd(proj.estimated_cost_usd))
+                                                    .size(13.0)
+                                                    .color(lerp_color(self.palette.l3, self.palette.l4, rh)),
+                                            );
+                                            ui.add_space(14.0);
+                                            ui.label(
+                                                RichText::new(format_compact_tokens(pval))
+                                                    .size(13.0)
+                                                    .color(TEXT_SECONDARY),
+                                            );
+                                        });
+
+                                        if row_resp.clicked() {
+                                            clicked_proj = Some(proj.workspace.clone());
+                                        }
+                                        p_ui.add_space(3.0);
+                                    }
+
+                                    if let Some(cp) = clicked_proj {
+                                        if self.selected_project.as_deref() == Some(cp.as_str()) {
+                                            self.selected_project = None;
+                                        } else {
+                                            self.selected_project = Some(cp);
+                                        }
+                                    }
+                                }
+
+                                ui.add_space(36.0);
+
+                                // Chats Header (Antigravity + optional Claude/Codex multi-agent)
+                                let has_claude = self.stats.sessions.iter().any(|s| s.source == AgentSource::Claude);
+                                let has_codex = self.stats.sessions.iter().any(|s| s.source == AgentSource::Codex);
+                                let multi_source = has_claude || has_codex;
+                                let chats_heading = if multi_source { "AI chats" } else { "Antigravity chats" };
+
                                 ui.allocate_ui_with_layout(
                                     Vec2::new(container_w, 32.0),
                                     Layout::left_to_right(Align::Center),
                                     |ui| {
                                         ui.label(
-                                            RichText::new("Antigravity chats")
+                                            RichText::new(chats_heading)
                                                 .size(15.0)
                                                 .strong()
                                                 .color(TEXT_PRIMARY),
@@ -1222,6 +1400,40 @@ impl eframe::App for PayloadApp {
 
                                             ui.add_space(8.0);
                                             draw_filter_pills(ui, &mut self.session_filter, self.filter_anim);
+
+                                            if multi_source {
+                                                ui.add_space(8.0);
+                                                let mut src_sel = match self.source_filter {
+                                                    None => "all".to_string(),
+                                                    Some(AgentSource::Antigravity) => "antigravity".to_string(),
+                                                    Some(AgentSource::Claude) => "claude".to_string(),
+                                                    Some(AgentSource::Codex) => "codex".to_string(),
+                                                };
+                                                let src_opts = vec![
+                                                    ("all".to_string(), "All agents".to_string()),
+                                                    ("antigravity".to_string(), "Antigravity".to_string()),
+                                                    ("claude".to_string(), "Claude Code".to_string()),
+                                                    ("codex".to_string(), "Codex".to_string()),
+                                                ];
+                                                if draw_custom_dropdown(
+                                                    ui,
+                                                    ctx,
+                                                    "source_filter_dd",
+                                                    &mut src_sel,
+                                                    &src_opts,
+                                                    &mut self.open_dropdown,
+                                                    116.0,
+                                                    true,
+                                                    self.palette,
+                                                ) {
+                                                    self.source_filter = match src_sel.as_str() {
+                                                        "antigravity" => Some(AgentSource::Antigravity),
+                                                        "claude" => Some(AgentSource::Claude),
+                                                        "codex" => Some(AgentSource::Codex),
+                                                        _ => None,
+                                                    };
+                                                }
+                                            }
 
                                             ui.add_space(8.0);
                                             draw_animated_search_bar(ui, &mut self.search_query, &mut self.focus_search_next);
@@ -1312,16 +1524,39 @@ impl eframe::App for PayloadApp {
 
                                 ui.add_space(12.0);
 
-                                // Chats Card List (with date breakers)
+                                // Chats Card List (with active filter chips + subtotal + date breakers)
                                 let q = self.search_query.trim().to_lowercase();
-                                let filtered: Vec<_> = self
+                                let all_matching: Vec<_> = self
                                     .stats
                                     .sessions
                                     .iter()
+                                    .filter(|s| match self.source_filter {
+                                        None => true,
+                                        Some(src) => s.source == src,
+                                    })
                                     .filter(|s| match self.session_filter {
                                         SessionFilter::All => true,
                                         SessionFilter::Main => !s.is_subagent,
                                         SessionFilter::Subagents => s.is_subagent,
+                                    })
+                                    .filter(|s| {
+                                        if let Some(ref proj) = self.selected_project {
+                                            let ws = if s.workspace.trim().is_empty() {
+                                                "Unassigned"
+                                            } else {
+                                                s.workspace.trim()
+                                            };
+                                            if ws != proj {
+                                                return false;
+                                            }
+                                        }
+                                        if let Some(ref mod_fam) = self.selected_model {
+                                            let fam = normalize_model_family(s.primary_model.as_deref());
+                                            if &fam != mod_fam {
+                                                return false;
+                                            }
+                                        }
+                                        true
                                     })
                                     .filter(|s| {
                                         if q.is_empty() {
@@ -1336,9 +1571,58 @@ impl eframe::App for PayloadApp {
                                                     .contains(&q)
                                         }
                                     })
-                                    .take(60)
-                                    .cloned()
                                     .collect();
+
+                                let has_active_filter = self.selected_project.is_some()
+                                    || self.selected_model.is_some()
+                                    || self.source_filter.is_some()
+                                    || !q.is_empty();
+                                if has_active_filter {
+                                    let sub_tokens: u64 = all_matching
+                                        .iter()
+                                        .map(|s| if self.output_only { s.output_tokens } else { s.total_tokens })
+                                        .sum();
+                                    ui.add_space(6.0);
+                                    ui.allocate_ui_with_layout(
+                                        Vec2::new(container_w, 24.0),
+                                        Layout::left_to_right(Align::Center),
+                                        |ui| {
+                                            if let Some(proj) = self.selected_project.clone() {
+                                                if draw_ghost_pill(ui, &format!("Project: {proj} ×"), true).clicked() {
+                                                    self.selected_project = None;
+                                                }
+                                                ui.add_space(6.0);
+                                            }
+                                            if let Some(mod_name) = self.selected_model.clone() {
+                                                if draw_ghost_pill(ui, &format!("Model: {mod_name} ×"), true).clicked() {
+                                                    self.selected_model = None;
+                                                }
+                                                ui.add_space(6.0);
+                                            }
+                                            if let Some(src) = self.source_filter {
+                                                if draw_ghost_pill(ui, &format!("{} ×", src.label()), true).clicked() {
+                                                    self.source_filter = None;
+                                                }
+                                                ui.add_space(6.0);
+                                            }
+                                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                                ui.label(
+                                                    RichText::new(format!(
+                                                        "{} {} · {} {}",
+                                                        all_matching.len(),
+                                                        if all_matching.len() == 1 { "chat" } else { "chats" },
+                                                        format_compact_tokens(sub_tokens),
+                                                        metric_unit(self.output_only)
+                                                    ))
+                                                    .size(12.0)
+                                                    .color(TEXT_SECONDARY),
+                                                );
+                                            });
+                                        },
+                                    );
+                                }
+
+                                let filtered: Vec<_> = all_matching.into_iter().take(60).cloned().collect();
 
                                 let list_frame = egui::Frame::none()
                                     .fill(BG_COLOR)
@@ -1424,6 +1708,9 @@ impl eframe::App for PayloadApp {
                                                     ui.label(RichText::new(title_text).size(13.5).strong().color(TEXT_PRIMARY));
                                                     if s.is_live {
                                                         draw_badge(ui, "Live", true, self.palette);
+                                                    }
+                                                    if s.source != AgentSource::Antigravity {
+                                                        draw_badge(ui, s.source.label(), false, self.palette);
                                                     }
                                                     if !s.workspace.is_empty() {
                                                         draw_badge(ui, &s.workspace, false, self.palette);
